@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>押し相撲アリーナ | 3Dブラウザ押し相撲ゲーム</title>
+  <meta name="description" content="立ち止まって押し合う本格3D押し相撲ゲーム。相手の体の傾きから芯を読み、押し・溜め押し・引き技の駆け引きで2本先取を目指せ。スマホ・PC対応。" />
+  <meta name="theme-color" content="#161312" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23c8a468' stroke='%23992c20' stroke-width='5'/%3E%3Ctext x='32' y='43' text-anchor='middle' font-size='32' font-weight='bold' fill='%23161312'%3E押%3C/text%3E%3C/svg%3E" />
+
+  <!-- Google tag (gtag.js) -->
+  <script async src="https://www.googletagmanager.com/gtag/js?id=G-ZWB1CMSTXF"></script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+    gtag('config', 'G-ZWB1CMSTXF');
+  </script>
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@500;700;900&family=Shippori+Mincho:wght@700;800&display=swap" rel="stylesheet" />
+
+  <link rel="stylesheet" href="./styles.css" />
+
+  <!-- Three.js ESM Import Map（ビルド不要でGitHub Pages動作） -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- 3Dキャンバス -->
+    <canvas id="arena-canvas" aria-label="3D押し相撲アリーナ"></canvas>
+
+    <!-- 上部HUD（試合中表示） -->
+    <header id="hud-top" class="hud-top is-hidden" aria-label="試合状況">
+      <div class="fighter-hud fighter-hud--p1">
+        <div class="fighter-hud__head">
+          <span class="fighter-name">東：あなた</span>
+          <div id="p1-stars" class="stars" aria-label="あなたの勝ち星">
+            <span class="star-dot"></span>
+            <span class="star-dot"></span>
+          </div>
+        </div>
+        <div class="meter meter--balance" title="バランス（体勢）">
+          <span class="meter__label">体勢</span>
+          <div class="meter__track">
+            <div id="p1-balance-fill" class="meter__fill meter__fill--p1" style="width: 100%"></div>
+          </div>
+        </div>
+        <div class="meter meter--stamina" title="スタミナ">
+          <span class="meter__label">気力</span>
+          <div class="meter__track">
+            <div id="p1-stamina-fill" class="meter__fill meter__fill--stamina" style="width: 100%"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-center">
+        <div id="round-badge" class="round-badge">一番目</div>
+        <div class="hud-tools">
+          <button id="camera-toggle-btn" class="tool-btn" type="button" title="視点を切り替え (Vキー)">視点：斜め上</button>
+          <button id="mute-btn" class="tool-btn" type="button" aria-pressed="false">音：ON</button>
+          <button id="help-btn" class="tool-btn" type="button">操作</button>
+        </div>
+      </div>
+
+      <div class="fighter-hud fighter-hud--p2">
+        <div class="fighter-hud__head">
+          <div id="p2-stars" class="stars" aria-label="CPUの勝ち星">
+            <span class="star-dot"></span>
+            <span class="star-dot"></span>
+          </div>
+          <span class="fighter-name">西：CPU</span>
+        </div>
+        <div class="meter meter--balance" title="相手のバランス（体勢）">
+          <div class="meter__track">
+            <div id="p2-balance-fill" class="meter__fill meter__fill--p2" style="width: 100%"></div>
+          </div>
+          <span class="meter__label">体勢</span>
+        </div>
+        <div class="meter meter--stamina" title="相手のスタミナ">
+          <div class="meter__track">
+            <div id="p2-stamina-fill" class="meter__fill meter__fill--stamina" style="width: 100%"></div>
+          </div>
+          <span class="meter__label">気力</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- 中央演出テロップ（はっけよい / 芯！ / 引き一閃！ など） -->
+    <div id="callout" class="callout" aria-live="polite" data-tone="neutral">
+      <div id="callout-main" class="callout__main"></div>
+      <div id="callout-sub" class="callout__sub"></div>
+    </div>
+
+    <!-- 下部操作UI（スマホ前提・マルチタッチ＋PC対応） -->
+    <div id="controls-layer" class="controls-layer is-hidden">
+      <!-- 左：スライドパッド（左右＝押す角度、前後＝重心） -->
+      <div class="stick-zone">
+        <div id="lean-indicator" class="lean-indicator" data-stance="neutral">自然体</div>
+        <div id="virtual-pad" class="virtual-pad" role="application" aria-label="方向スライドパッド（左右：押す角度、前後：重心）">
+          <span class="pad-dir pad-dir--up">前傾</span>
+          <span class="pad-dir pad-dir--down">後傾</span>
+          <span class="pad-dir pad-dir--left">左</span>
+          <span class="pad-dir pad-dir--right">右</span>
+          <div class="pad-crosshair"></div>
+          <div id="virtual-knob" class="virtual-knob"></div>
+        </div>
+        <div class="control-hint-pc">WASD / 矢印</div>
+      </div>
+
+      <!-- 右：攻撃ボタン（押す／引く） -->
+      <div class="action-zone">
+        <button id="pull-btn" class="action-btn action-btn--pull" type="button" aria-label="引く（カウンター）">
+          <span class="action-btn__kanji">引</span>
+          <span class="action-btn__sub">カウンター</span>
+          <span class="action-btn__key">Shift / K</span>
+        </button>
+
+        <button id="push-btn" class="action-btn action-btn--push" type="button" aria-label="押す（タップで通常押し、長押しで溜め押し）">
+          <svg class="charge-ring-svg" viewBox="0 0 100 100" aria-hidden="true">
+            <circle class="charge-ring-bg" cx="50" cy="50" r="46" />
+            <circle id="charge-ring-progress" class="charge-ring-fg" cx="50" cy="50" r="46" />
+          </svg>
+          <span class="action-btn__kanji">押</span>
+          <span class="action-btn__sub">短押し・溜め</span>
+          <span class="action-btn__key">Space / J</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- タイトルオーバーレイ -->
+    <section id="title-overlay" class="overlay-screen" aria-label="タイトル画面">
+      <div class="title-card">
+        <p class="title-eyebrow">3D OSHI-SUMO ARENA</p>
+        <h1 class="title-logo">押し相撲アリーナ</h1>
+        <p class="title-lead">
+          立ち止まって押し合う真剣勝負・二本先取。<br />
+          相手の傾きから<strong>芯</strong>を読み、押し・溜め押し・引き技で崩し倒せ。
+        </p>
+
+        <div class="title-rules">
+          <div class="rule-item">
+            <span class="rule-badge">角度・重心</span>
+            <span>スライドパッドで押す角度と前傾／後傾を調整</span>
+          </div>
+          <div class="rule-item">
+            <span class="rule-badge">押す／溜め</span>
+            <span>タップで通常押し・長押しで溜め押し（溜め中は無防備）</span>
+          </div>
+          <div class="rule-item">
+            <span class="rule-badge">引く</span>
+            <span>相手の押しに合わせると一撃カウンター（空振りは隙）</span>
+          </div>
+        </div>
+
+        <div class="view-selector" role="group" aria-label="初期視点の選択">
+          <button id="title-cam-overhead" class="seg-btn is-selected" type="button">斜め上視点</button>
+          <button id="title-cam-fp" class="seg-btn" type="button">一人称視点</button>
+        </div>
+
+        <div class="title-actions">
+          <button id="start-btn" class="primary-btn" type="button">CPU対戦を始める</button>
+          <button id="title-share-btn" class="secondary-btn" type="button">ゲームを共有</button>
+        </div>
+        <p class="title-footnote">視点は試合中でもボタンまたは V キーで切替可能</p>
+      </div>
+    </section>
+
+    <!-- 試合結果オーバーレイ -->
+    <section id="result-overlay" class="overlay-screen is-hidden" aria-label="試合結果">
+      <div class="result-card">
+        <p class="result-eyebrow">二本先取 結果</p>
+        <h2 id="result-verdict" class="result-verdict" data-outcome="win">勝ち名乗り！</h2>
+        <div id="result-score" class="result-score">2 − 0</div>
+
+        <dl class="result-stats">
+          <div class="stat-box">
+            <dt>芯ヒット</dt>
+            <dd id="stat-core-hits">0 回</dd>
+          </div>
+          <div class="stat-box">
+            <dt>引きカウンター</dt>
+            <dd id="stat-counters">0 回</dd>
+          </div>
+          <div class="stat-box">
+            <dt>溜め押し命中</dt>
+            <dd id="stat-charge-hits">0 回</dd>
+          </div>
+          <div class="stat-box">
+            <dt>溜め崩し</dt>
+            <dd id="stat-breaks">0 回</dd>
+          </div>
+        </dl>
+
+        <div class="result-actions">
+          <button id="rematch-btn" class="primary-btn" type="button">もう一度対戦</button>
+          <button id="result-share-btn" class="share-btn" type="button">結果を共有</button>
+          <button id="back-title-btn" class="ghost-btn" type="button">タイトルへ</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 操作説明モーダル -->
+    <div id="help-modal" class="modal-backdrop is-hidden" role="dialog" aria-modal="true" aria-labelledby="help-title">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2 id="help-title">操作方法・勝負のコツ</h2>
+          <button id="help-close-btn" class="modal-close" type="button" aria-label="閉じる">✕</button>
+        </div>
+        <ul class="help-list">
+          <li><strong>スライドパッド（WASD / 矢印）</strong>：左右で押す角度、前後で重心。前に倒すほど押しが強いが、引き技に弱くなります。</li>
+          <li><strong>「押」ボタン（Space / J / Z）</strong>：タップで通常押し、長押しで強力な溜め押し。溜め中は無防備なので、相手に押されると大きく崩れます。</li>
+          <li><strong>「引」ボタン（Shift / K / X）</strong>：相手が押してくる瞬間に合わせるとカウンター成立！空振りすると大きな隙ができます。</li>
+          <li><strong>芯（コア）を読む</strong>：マーカーはありません。相手が傾いている方向へスティックを倒して押すと芯を捉え、ヒットストップと共に大きく崩せます。</li>
+          <li><strong>視点切替（Vキー / 上部ボタン）</strong>：一人称視点と斜め上視点をいつでも切り替えられます。</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

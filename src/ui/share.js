@@ -1,0 +1,60 @@
+/**
+ * 共有機能（Web Share API + X共有フォールバック）＆ GA4 イベント送信ヘルパー
+ */
+
+export function trackEvent(eventName, params = {}) {
+  try {
+    if (typeof window !== 'undefined' && typeof window.gtag === 'function') {
+      window.gtag('event', eventName, params);
+    }
+  } catch {
+    // オフライン・ブロック時は無視
+  }
+}
+
+export function buildShareText(matchResult = null) {
+  if (!matchResult) {
+    return '3D押し相撲ゲーム「押し相撲アリーナ」で真剣勝負！相手の傾きから芯を読んで押し崩せ！ #押し相撲アリーナ';
+  }
+  const { won, scores, stats } = matchResult;
+  const verdict = won ? '勝利！' : '惜敗…';
+  const details = [];
+  if (stats?.coreHits > 0) details.push(`芯ヒット${stats.coreHits}回`);
+  if (stats?.counters > 0) details.push(`引きカウンター${stats.counters}回`);
+  const detailStr = details.length > 0 ? `（${details.join('・')}）` : '';
+  return `3D押し相撲「押し相撲アリーナ」CPU戦に ${scores[0]}-${scores[1]} で${verdict}${detailStr} #押し相撲アリーナ`;
+}
+
+export async function shareMatchResult(matchResult = null) {
+  const text = buildShareText(matchResult);
+  const url = window.location.href.split('#')[0];
+
+  trackEvent('share_click', {
+    has_result: Boolean(matchResult),
+    won: matchResult ? Boolean(matchResult.won) : undefined,
+  });
+
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      await navigator.share({
+        title: '押し相撲アリーナ | 3D押し相撲',
+        text,
+        url,
+      });
+      trackEvent('share', { method: 'web_share_api' });
+      return { method: 'web_share_api', shared: true };
+    } catch (err) {
+      // ユーザーが共有シートをキャンセルした場合はフォールバックしない
+      if (err && err.name === 'AbortError') {
+        return { method: 'web_share_api', shared: false };
+      }
+    }
+  }
+
+  // フォールバック：X（旧Twitter）共有インテントを開く
+  const intentUrl =
+    `https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}&url=${encodeURIComponent(url)}`;
+  window.open(intentUrl, '_blank', 'noopener,noreferrer');
+  trackEvent('share', { method: 'x_intent' });
+  return { method: 'x_intent', shared: true };
+}
