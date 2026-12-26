@@ -147,12 +147,56 @@ export class GameHud {
           break;
         case EVENT_TYPE.ROUND_END: {
           const title = ev.winner === 0 ? '一本！' : '一本取られた…';
-          const sub = WIN_REASON_LABELS[ev.reason] || '勝負あり！';
+          const kimariteName = ev.kimarite?.name;
+          const sub = kimariteName
+            ? `決まり手：${kimariteName}`
+            : WIN_REASON_LABELS[ev.reason] || '勝負あり！';
           this.showCallout(title, sub, ev.winner === 0 ? 'gold' : 'danger', 1.65);
           break;
         }
       }
     }
+  }
+
+  renderProfile(profile, newlyUnlocked = []) {
+    if (!profile) return;
+    const titleName = profile.currentTitle?.name || '見習い押し手';
+
+    if (this.els.titlePlayerTitle) {
+      this.els.titlePlayerTitle.textContent = titleName;
+    }
+    if (this.els.resultPlayerTitle) {
+      this.els.resultPlayerTitle.textContent = titleName;
+    }
+    if (this.els.resultTitleNew) {
+      const hasNew = Array.isArray(newlyUnlocked) && newlyUnlocked.length > 0;
+      this.els.resultTitleNew.classList.toggle('is-hidden', !hasNew);
+      if (hasNew) {
+        const latest = newlyUnlocked[newlyUnlocked.length - 1];
+        this.els.resultTitleNew.textContent = `新称号「${latest.name}」`;
+      }
+    }
+
+    const chipEntries = [
+      ['押し倒し', profile.counts.oshitaoshi || 0],
+      ['突き倒し', profile.counts.tsukitaoshi || 0],
+      ['引き落とし', profile.counts.hikiotoshi || 0],
+      ['寄り倒し', profile.counts.yoritaoshi || 0],
+    ];
+    const renderChips = (container, hideIfAllZero = false) => {
+      if (!container) return;
+      const total = chipEntries.reduce((s, [, c]) => s + c, 0);
+      if (hideIfAllZero && total === 0) {
+        container.innerHTML = '';
+        return;
+      }
+      container.innerHTML = chipEntries
+        .map(([label, count]) => `<span class="kimarite-chip">${label}<strong>${count}</strong></span>`)
+        .join('');
+    };
+
+    renderChips(this.els.titleKimariteSummary, true);
+    renderChips(this.els.resultKimariteCounts, false);
   }
 
   showCallout(mainText, subText = '', tone = 'neutral', duration = 0.8) {
@@ -200,6 +244,11 @@ export class GameHud {
     this.els.resultVerdict.textContent = won ? '勝ち名乗り！' : '惜敗…';
     this.els.resultVerdict.dataset.outcome = won ? 'win' : 'lose';
     this.els.resultScore.textContent = `${state.scores[0]} − ${state.scores[1]}`;
+
+    if (this.els.resultKimarite) {
+      const kimariteName = state.lastKimarite?.name || '押し倒し';
+      this.els.resultKimarite.textContent = `決まり手：${kimariteName}`;
+    }
 
     const st = state.stats[0];
     this.els.statCoreHits.textContent = `${st.coreHits} 回`;

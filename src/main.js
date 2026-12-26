@@ -1,5 +1,6 @@
 import { GAME_PARAMS } from './config/params.js';
 import { CAMERA_MODE, EVENT_TYPE, MATCH_PHASE } from './game/constants.js';
+import { KimariteProfileStore } from './game/kimarite.js';
 import { LocalCpuSession } from './game/session.js';
 import { PlayerInputController } from './input/controller.js';
 import { ArenaRenderer } from './render/scene.js';
@@ -40,11 +41,17 @@ function bootstrap() {
     helpBtn: document.getElementById('help-btn'),
     helpCloseBtn: document.getElementById('help-close-btn'),
 
+    titlePlayerTitle: document.getElementById('title-player-title'),
+    titleKimariteSummary: document.getElementById('title-kimarite-summary'),
     startBtn: document.getElementById('start-btn'),
     titleShareBtn: document.getElementById('title-share-btn'),
 
     resultVerdict: document.getElementById('result-verdict'),
     resultScore: document.getElementById('result-score'),
+    resultKimarite: document.getElementById('result-kimarite'),
+    resultPlayerTitle: document.getElementById('result-player-title'),
+    resultTitleNew: document.getElementById('result-title-new'),
+    resultKimariteCounts: document.getElementById('result-kimarite-counts'),
     statCoreHits: document.getElementById('stat-core-hits'),
     statCounters: document.getElementById('stat-counters'),
     statChargeHits: document.getElementById('stat-charge-hits'),
@@ -54,14 +61,16 @@ function bootstrap() {
     backTitleBtn: document.getElementById('back-title-btn'),
   };
 
-  // セッション・描画・音声・HUDの初期化（対戦ロジックはセッション内部で完全分離）
+  // セッション・プロフィール・描画・音声・HUDの初期化（対戦ロジックはセッション内部で完全分離）
   const session = new LocalCpuSession(GAME_PARAMS);
+  const profileStore = new KimariteProfileStore(null, GAME_PARAMS);
   const renderer = new ArenaRenderer(els.canvas, GAME_PARAMS);
   const sfx = new SoundEngine();
   const hud = new GameHud(els);
 
   let pausedForHelp = false;
   let lastMatchSummary = null;
+  let matchNewlyUnlockedTitles = [];
 
   const syncCameraUi = (mode) => {
     renderer.setCameraMode(mode);
@@ -76,6 +85,7 @@ function bootstrap() {
 
   const inputController = new PlayerInputController(
     {
+      canvasEl: els.canvas,
       padEl: els.pad,
       knobEl: els.knob,
       pushBtnEl: els.pushBtn,
@@ -86,9 +96,10 @@ function bootstrap() {
     GAME_PARAMS
   );
 
-  // 初期UI同期（デフォルトは一人称視点）
+  // 初期UI同期（デフォルトは一人称視点・保存済み称号を反映）
   syncCameraUi(CAMERA_MODE.FIRST_PERSON);
   hud.updateMuteButton(false);
+  hud.renderProfile(profileStore.getProfile(), []);
 
   const startNewMatch = () => {
     sfx.unlock();
@@ -97,6 +108,7 @@ function bootstrap() {
     inputController.resetState();
     inputController.setEnabled(true);
     lastMatchSummary = null;
+    matchNewlyUnlockedTitles = [];
 
     const events = session.startMatch();
     hud.handleEvents(events);
@@ -111,6 +123,7 @@ function bootstrap() {
   els.backTitleBtn.addEventListener('click', () => {
     pausedForHelp = false;
     inputController.resetState();
+    hud.renderProfile(profileStore.getProfile(), []);
     session.resetToTitle();
   });
 
@@ -133,8 +146,12 @@ function bootstrap() {
     if (e.target === els.helpModal) setHelpOpen(false);
   });
 
-  els.titleShareBtn.addEventListener('click', () => shareMatchResult(null));
-  els.resultShareBtn.addEventListener('click', () => shareMatchResult(lastMatchSummary));
+  els.titleShareBtn.addEventListener('click', () =>
+    shareMatchResult(null, profileStore.getProfile())
+  );
+  els.resultShareBtn.addEventListener('click', () =>
+    shareMatchResult(lastMatchSummary, profileStore.getProfile())
+  );
 
   window.addEventListener('resize', () => renderer.resize());
 
@@ -165,17 +182,33 @@ function bootstrap() {
           hud.handleEvents(events);
           sfx.handleEvents(events);
 
+          // プレイヤーが一本を取った時の決まり手を累計・称号へ記録
+          const roundEndEv = events.find((e) => e.type === EVENT_TYPE.ROUND_END);
+          if (roundEndEv && roundEndEv.winner === 0 && roundEndEv.kimarite?.id) {
+            const res = profileStore.recordKimarite(roundEndEv.kimarite.id);
+            if (res.newlyUnlocked.length > 0) {
+              matchNewlyUnlockedTitles.push(...res.newlyUnlocked);
+            }
+            hud.renderProfile(res.profile, matchNewlyUnlockedTitles);
+          }
+
           const matchEndEv = events.find((e) => e.type === EVENT_TYPE.MATCH_END);
           if (matchEndEv) {
+            const latestProfile = profileStore.getProfile();
+            hud.renderProfile(latestProfile, matchNewlyUnlockedTitles);
             lastMatchSummary = {
               won: matchEndEv.winner === 0,
               scores: matchEndEv.scores,
+              kimarite: matchEndEv.kimarite,
+              titleName: latestProfile.currentTitle?.name,
               stats: matchEndEv.stats[0],
             };
             trackEvent('match_end', {
               won: lastMatchSummary.won,
               score_p1: matchEndEv.scores[0],
               score_p2: matchEndEv.scores[1],
+              kimarite: matchEndEv.kimarite?.id,
+              title: latestProfile.currentTitle?.id,
               core_hits: matchEndEv.stats[0].coreHits,
               counters: matchEndEv.stats[0].counters,
             });

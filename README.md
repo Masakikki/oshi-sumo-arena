@@ -30,6 +30,7 @@
 - **スタミナ（気力）ゲージ**：押し・溜め・引きで消費し、時間で回復します。不足時は押しが弱体化、または出せなくなります。
 - **芯（コア）**：相手には左右の芯の位置があり、押す角度が芯と合うとヒットストップ・衝撃演出と共に大きく崩せます。**芯の位置を示すマーカーは表示されません**（相手の体の傾きや揺れから読み取ってください）。
 - **CPU**：押し・溜め押し・引き技を使い分け、攻撃前に予備動作（テレグラフ）を見せます。
+- **決まり手と称号**：倒し方に応じて決まり手（通常押し＝**押し倒し**、溜め押し＝**突き倒し**、引きカウンター＝**引き落とし**、芯ヒット＝**寄り倒し**）を判定し、累計回数に応じて称号（例：`引き落とし名人`）が解放されます。累計と称号は `localStorage` に保存されます。
 
 ---
 
@@ -53,6 +54,7 @@
 | `feedback` | `hitstopCore`（芯ヒットストップ秒数）、`hitstopCounter`、`shakeCore` |
 | `cpu` | `decisionIntervalMin` / `Max`（攻撃間隔）、`telegraphBeforePush`、`pullReactionChance`、`coreAimAccuracy` |
 | `camera` | `firstPerson` / `overhead` の座標・注視点・FOV、`transitionSpeed` |
+| `titles` | `adeptCount`（〜巧者）、`masterCount`（〜名人）、`allRounderCount`、`grandMasterCount`、`ironTotalCount` |
 
 ---
 

@@ -12,26 +12,35 @@ export function trackEvent(eventName, params = {}) {
   }
 }
 
-export function buildShareText(matchResult = null) {
+export function buildShareText(matchResult = null, profile = null) {
   if (!matchResult) {
-    return '3D押し相撲ゲーム「押し相撲アリーナ」で真剣勝負！相手の傾きから芯を読んで押し崩せ！ #押し相撲アリーナ';
+    const titleSuffix =
+      profile?.currentTitle && profile.currentTitle.id !== 'rookie'
+        ? `（称号：${profile.currentTitle.name}）`
+        : '';
+    return `3D押し相撲ゲーム「押し相撲アリーナ」で真剣勝負！相手の傾きから芯を読んで押し崩せ！${titleSuffix} #押し相撲アリーナ`;
   }
-  const { won, scores, stats } = matchResult;
+  const { won, scores, stats, kimarite, titleName } = matchResult;
   const verdict = won ? '勝利！' : '惜敗…';
+  const kimaritePart = kimarite?.name ? `決まり手：${kimarite.name}` : '';
+
   const details = [];
+  if (titleName) details.push(`称号：${titleName}`);
   if (stats?.coreHits > 0) details.push(`芯ヒット${stats.coreHits}回`);
   if (stats?.counters > 0) details.push(`引きカウンター${stats.counters}回`);
   const detailStr = details.length > 0 ? `（${details.join('・')}）` : '';
-  return `3D押し相撲「押し相撲アリーナ」CPU戦に ${scores[0]}-${scores[1]} で${verdict}${detailStr} #押し相撲アリーナ`;
+
+  return `3D押し相撲「押し相撲アリーナ」CPU戦に ${scores[0]}-${scores[1]} で${verdict}${kimaritePart}${detailStr} #押し相撲アリーナ`;
 }
 
-export async function shareMatchResult(matchResult = null) {
-  const text = buildShareText(matchResult);
+export async function shareMatchResult(matchResult = null, profile = null) {
+  const text = buildShareText(matchResult, profile);
   const url = window.location.href.split('#')[0];
 
   trackEvent('share_click', {
     has_result: Boolean(matchResult),
     won: matchResult ? Boolean(matchResult.won) : undefined,
+    kimarite: matchResult?.kimarite?.id,
   });
 
   if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {

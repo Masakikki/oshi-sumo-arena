@@ -141,6 +141,15 @@
       <div class="title-card">
         <p class="title-eyebrow">3D OSHI-SUMO ARENA</p>
         <h1 class="title-logo">押し相撲アリーナ</h1>
+
+        <div class="title-profile" aria-label="現在の称号と決まり手累計">
+          <div class="title-rank-pill">
+            <span class="title-rank-pill__label">称号</span>
+            <strong id="title-player-title" class="title-rank-pill__value">見習い押し手</strong>
+          </div>
+          <div id="title-kimarite-summary" class="kimarite-mini-list"></div>
+        </div>
+
         <p class="title-lead">
           立ち止まって押し合う真剣勝負・二本先取。<br />
           相手の傾きから<strong>芯</strong>を読み、押し・溜め押し・引き技で崩し倒せ。
@@ -175,6 +184,17 @@
         <p class="result-eyebrow">二本先取 結果</p>
         <h2 id="result-verdict" class="result-verdict" data-outcome="win">勝ち名乗り！</h2>
         <div id="result-score" class="result-score">2 − 0</div>
+
+        <div id="result-kimarite" class="result-kimarite">決まり手：押し倒し</div>
+
+        <div class="result-title-box">
+          <div class="result-title-row">
+            <span class="result-title-label">現在の称号</span>
+            <strong id="result-player-title" class="result-title-value">見習い押し手</strong>
+            <span id="result-title-new" class="title-new-badge is-hidden">新称号！</span>
+          </div>
+          <div id="result-kimarite-counts" class="kimarite-mini-list"></div>
+        </div>
 
         <dl class="result-stats">
           <div class="stat-box">

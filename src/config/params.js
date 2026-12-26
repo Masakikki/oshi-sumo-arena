@@ -147,4 +147,13 @@ export const GAME_PARAMS = Object.freeze({
       fov: 44,
     },
   },
+
+  /** 決まり手・称号の解放条件（番付風は将来のオンライン対戦ランク用に未使用） */
+  titles: {
+    adeptCount: 3,               // 各決まり手「〜巧者」の累計達成回数
+    masterCount: 10,             // 各決まり手「〜名人」の累計達成回数
+    allRounderCount: 1,          // 全4種の決まり手を決めた「技の達人」の最低回数
+    grandMasterCount: 3,         // 全4種を一定回数ずつ決めた「押し相撲の極み」の最低回数
+    ironTotalCount: 25,          // 決まり手累計本数による「土俵の鉄人」の必要回数
+  },
 });

@@ -12,7 +12,8 @@ function clamp(v, min, max) {
  * - マウスでのスライドパッド／ボタン操作にも対応
  */
 export class PlayerInputController {
-  constructor({ padEl, knobEl, pushBtnEl, pullBtnEl, onToggleCamera, onUnlockAudio }, params = GAME_PARAMS) {
+  constructor({ canvasEl, padEl, knobEl, pushBtnEl, pullBtnEl, onToggleCamera, onUnlockAudio }, params = GAME_PARAMS) {
+    this.canvasEl = canvasEl;
     this.padEl = padEl;
     this.knobEl = knobEl;
     this.pushBtnEl = pushBtnEl;
@@ -119,6 +120,29 @@ export class PlayerInputController {
   }
 
   _bindEvents() {
+    // --- ゲーム画面全体でテキスト選択・長押しメニュー・ピンチ拡大を抑止（iOS Safari 対策）---
+    const preventDefault = (e) => e.preventDefault();
+    document.addEventListener('selectstart', preventDefault);
+    document.addEventListener('contextmenu', preventDefault);
+    document.addEventListener('gesturestart', preventDefault, { passive: false });
+    document.addEventListener('gesturechange', preventDefault, { passive: false });
+    document.addEventListener('gestureend', preventDefault, { passive: false });
+
+    // iOS Safari の長押し拡大（ルーペ）は touchstart のデフォルト動作起点のため、
+    // Pointer Events で扱う操作要素に対してのみ passive: false で preventDefault する。
+    // （オーバーレイの通常クリックボタンは click を壊さないよう対象外にする）
+    const guardTouchControl = (el) => {
+      if (!el) return;
+      el.addEventListener('touchstart', preventDefault, { passive: false });
+      el.addEventListener('touchmove', preventDefault, { passive: false });
+      el.addEventListener('touchend', preventDefault, { passive: false });
+      el.addEventListener('touchcancel', preventDefault, { passive: false });
+    };
+    guardTouchControl(this.canvasEl);
+    guardTouchControl(this.padEl);
+    guardTouchControl(this.pushBtnEl);
+    guardTouchControl(this.pullBtnEl);
+
     // --- スライドパッド（タッチ＋マウスドラッグ）---
     if (this.padEl) {
       this.padEl.addEventListener('pointerdown', (e) => {
@@ -127,7 +151,11 @@ export class PlayerInputController {
         this.onUnlockAudio?.();
         if (this.stickPointerId !== null) return;
         this.stickPointerId = e.pointerId;
-        this.padEl.setPointerCapture(e.pointerId);
+        try {
+          this.padEl.setPointerCapture(e.pointerId);
+        } catch {
+          // キャプチャ不可環境は無視
+        }
         const rect = this.padEl.getBoundingClientRect();
         this.stickOrigin = {
           x: rect.left + rect.width / 2,
@@ -155,7 +183,6 @@ export class PlayerInputController {
       this.padEl.addEventListener('pointerup', endStick);
       this.padEl.addEventListener('pointercancel', endStick);
       this.padEl.addEventListener('lostpointercapture', endStick);
-      this.padEl.addEventListener('contextmenu', (e) => e.preventDefault());
     }
 
     // --- 「押す」ボタン（タップで通常押し／長押しで溜め押し）---
@@ -185,7 +212,6 @@ export class PlayerInputController {
       this.pushBtnEl.addEventListener('pointerup', endPush);
       this.pushBtnEl.addEventListener('pointercancel', endPush);
       this.pushBtnEl.addEventListener('lostpointercapture', endPush);
-      this.pushBtnEl.addEventListener('contextmenu', (e) => e.preventDefault());
     }
 
     // --- 「引く」ボタン（カウンター）---

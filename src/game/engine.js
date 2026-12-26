@@ -1,5 +1,6 @@
 import { GAME_PARAMS } from '../config/params.js';
 import { FIGHTER_STATE, MATCH_PHASE, EVENT_TYPE, createEmptyInput } from './constants.js';
+import { resolveKimarite } from './kimarite.js';
 
 /**
  * 決定論的な擬似乱数生成器（Mulberry32）
@@ -54,6 +55,8 @@ export class MatchEngine {
       lastRoundWinner: null, // 0 | 1 | null
       matchWinner: null,     // 0 | 1 | null
       lastWinReason: null,   // 'push' | 'charge' | 'core' | 'counter' | 'charge_break'
+      lastKimarite: null,    // KIMARITE オブジェクト（押し倒し / 突き倒し / 引き落とし / 寄り倒し）
+      roundHistory: [],      // [{ round, winner, kimarite }]
       fighters: [
         this._createFighter(0, +1),
         this._createFighter(1, -1),
@@ -763,6 +766,7 @@ export class MatchEngine {
 
     if (defender.balance <= 0) {
       this.state.lastWinReason = winReason;
+      this.state.lastKimarite = resolveKimarite({ isCoreHit, isCharge, isCounter: false });
       this._enterState(defender, FIGHTER_STATE.FALLING, p.match.roundEndDuration);
       this.state.hitstopTimer = Math.max(hitstop, p.feedback.hitstopCore);
     } else if (isChargeBreak || isCoreHit || isCharge || defender.state === FIGHTER_STATE.IDLE || defender.state === FIGHTER_STATE.PUSH_HOLD) {
@@ -814,6 +818,7 @@ export class MatchEngine {
 
     if (attacker.balance <= 0) {
       this.state.lastWinReason = 'counter';
+      this.state.lastKimarite = resolveKimarite({ isCounter: true });
       this._enterState(attacker, FIGHTER_STATE.FALLING, p.match.roundEndDuration);
     } else {
       this._enterState(attacker, FIGHTER_STATE.STAGGER, p.pull.counterStaggerDuration);
@@ -951,8 +956,15 @@ export class MatchEngine {
       this._enterState(s.fighters[loserIdx], FIGHTER_STATE.FALLING, this.params.match.roundEndDuration);
     }
 
+    const kimarite = s.lastKimarite || resolveKimarite({});
+    s.lastKimarite = kimarite;
     s.scores[winnerIdx] += 1;
     s.lastRoundWinner = winnerIdx;
+    s.roundHistory.push({
+      round: s.roundNumber,
+      winner: winnerIdx,
+      kimarite,
+    });
     s.phase = MATCH_PHASE.ROUND_END;
     s.phaseTimer = this.params.match.roundEndDuration;
 
@@ -961,6 +973,7 @@ export class MatchEngine {
       loser: loserIdx,
       winner: winnerIdx,
       reason: s.lastWinReason,
+      kimarite,
       fallDirection: s.fighters[loserIdx].fallDirection,
     });
     events.push({
@@ -969,6 +982,7 @@ export class MatchEngine {
       winner: winnerIdx,
       scores: [...s.scores],
       reason: s.lastWinReason,
+      kimarite,
     });
   }
 
@@ -984,6 +998,8 @@ export class MatchEngine {
         type: EVENT_TYPE.MATCH_END,
         winner: s.matchWinner,
         scores: [...s.scores],
+        kimarite: s.lastKimarite || resolveKimarite({}),
+        roundHistory: s.roundHistory.map((r) => ({ ...r })),
         stats: s.stats.map((st) => ({ ...st })),
       });
       return;
@@ -993,6 +1009,7 @@ export class MatchEngine {
     s.roundNumber += 1;
     s.lastRoundWinner = null;
     s.lastWinReason = null;
+    s.lastKimarite = null;
     this._resetFighterForNextRound(s.fighters[0]);
     this._resetFighterForNextRound(s.fighters[1]);
     s.phase = MATCH_PHASE.ROUND_INTRO;
