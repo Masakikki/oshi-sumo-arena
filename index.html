@@ -119,12 +119,6 @@
 
       <!-- 右：攻撃ボタン（押す／引く） -->
       <div class="action-zone">
-        <button id="pull-btn" class="action-btn action-btn--pull" type="button" aria-label="引く（カウンター）">
-          <span class="action-btn__kanji">引</span>
-          <span class="action-btn__sub">カウンター</span>
-          <span class="action-btn__key">Shift / K</span>
-        </button>
-
         <button id="push-btn" class="action-btn action-btn--push" type="button" aria-label="押す（タップで通常押し、長押しで溜め押し）">
           <svg class="charge-ring-svg" viewBox="0 0 100 100" aria-hidden="true">
             <circle class="charge-ring-bg" cx="50" cy="50" r="46" />
@@ -132,7 +126,13 @@
           </svg>
           <span class="action-btn__kanji">押</span>
           <span class="action-btn__sub">短押し・溜め</span>
-          <span class="action-btn__key">Space / J</span>
+          <span class="action-btn__key">Space / J・左</span>
+        </button>
+
+        <button id="pull-btn" class="action-btn action-btn--pull" type="button" aria-label="引く（カウンター）">
+          <span class="action-btn__kanji">引</span>
+          <span class="action-btn__sub">カウンター</span>
+          <span class="action-btn__key">Shift / K・右</span>
         </button>
       </div>
     </div>
@@ -320,8 +320,8 @@
         </div>
         <ul class="help-list">
           <li><strong>スライドパッド（WASD / 矢印）</strong>：左右で押す角度、前後で重心。前に倒すほど押しが強いが、引き技に弱くなります。</li>
-          <li><strong>「押」ボタン（Space / J / Z）</strong>：タップで通常押し、長押しで強力な溜め押し。溜め中は無防備なので、相手に押されると大きく崩れます。</li>
-          <li><strong>「引」ボタン（Shift / K / X）</strong>：相手が押してくる瞬間に合わせるとカウンター成立！空振りすると大きな隙ができます。</li>
+          <li><strong>「押」ボタン（Space / J / Z / 左クリック）</strong>：タップ・短押しで通常押し、長押しで強力な溜め押し。溜め中は無防備なので、相手に押されると大きく崩れます。</li>
+          <li><strong>「引」ボタン（Shift / K / X / 右クリック）</strong>：相手が押してくる瞬間に合わせるとカウンター成立！空振りすると大きな隙ができます。</li>
           <li><strong>芯（コア）を読む</strong>：マーカーはありません。相手が傾いている方向へスティックを倒して押すと芯を捉え、ヒットストップと共に大きく崩せます。</li>
           <li><strong>視点切替（Vキー / 上部ボタン）</strong>：一人称視点と斜め上視点をいつでも切り替えられます。</li>
         </ul>

@@ -8,8 +8,8 @@ function clamp(v, min, max) {
 /**
  * プレイヤー入力コントローラ
  * - スマホ：左下スライドパッド（マルチタッチ対応）＋ 右下「押す」「引く」ボタン
- * - PC：WASD / 矢印キー（方向・重心）＋ Space / J / Z（押す）＋ Shift / K / X（引く）＋ V（視点切替）
- * - マウスでのスライドパッド／ボタン操作にも対応
+ * - PC：WASD / 矢印キー（方向・重心）＋ Space / J / Z / 左クリック（押す・長押し溜め）＋ Shift / K / X / 右クリック（引く）＋ V（視点切替）
+ * - マウスでのスライドパッド／ボタン操作とも競合しないよう分離
  */
 export class PlayerInputController {
   constructor({ canvasEl, padEl, knobEl, pushBtnEl, pullBtnEl, onToggleCamera, onUnlockAudio }, params = GAME_PARAMS) {
@@ -30,6 +30,11 @@ export class PlayerInputController {
 
     this.pushPointerId = null;
     this.pointerPushHeld = false;
+    this.pointerPullHeld = false;
+
+    // PCマウス（キャンバス上クリック）状態
+    this.mousePushHeld = false;
+    this.mouseRightHeld = false;
 
     this.pullQueued = false;
 
@@ -55,6 +60,9 @@ export class PlayerInputController {
     this.pointerStickY = 0;
     this.pushPointerId = null;
     this.pointerPushHeld = false;
+    this.pointerPullHeld = false;
+    this.mousePushHeld = false;
+    this.mouseRightHeld = false;
     this.pullQueued = false;
     this.keys.clear();
     this.keyStickX = 0;
@@ -107,16 +115,36 @@ export class PlayerInputController {
       this._renderKnob(rawX, rawY);
     }
 
-    const keyPushHeld =
-      this.keys.has('Space') || this.keys.has('KeyJ') || this.keys.has('KeyZ');
-
     input.stickX = clamp(rawX, -1, 1);
     input.stickY = clamp(rawY, -1, 1);
-    input.pushHeld = this.pointerPushHeld || keyPushHeld;
+    input.pushHeld = this.pointerPushHeld || this.mousePushHeld || this._isKeyPushHeld();
     input.pullPressed = this.pullQueued;
     this.pullQueued = false;
 
     return input;
+  }
+
+  _isKeyPushHeld() {
+    return this.keys.has('Space') || this.keys.has('KeyJ') || this.keys.has('KeyZ');
+  }
+
+  _isKeyPullHeld() {
+    return (
+      this.keys.has('ShiftLeft') ||
+      this.keys.has('ShiftRight') ||
+      this.keys.has('KeyK') ||
+      this.keys.has('KeyX')
+    );
+  }
+
+  _syncPushPressedClass() {
+    const pressed = this.pointerPushHeld || this.mousePushHeld || this._isKeyPushHeld();
+    this.pushBtnEl?.classList.toggle('is-pressed', pressed);
+  }
+
+  _syncPullPressedClass() {
+    const pressed = this.pointerPullHeld || this.mouseRightHeld || this._isKeyPullHeld();
+    this.pullBtnEl?.classList.toggle('is-pressed', pressed);
   }
 
   _isEditableTarget(target) {
@@ -125,8 +153,21 @@ export class PlayerInputController {
     return tag === 'INPUT' || tag === 'TEXTAREA' || Boolean(target.isContentEditable);
   }
 
+  _handleMouseRightPress() {
+    if (this.mouseRightHeld) return;
+    this.mouseRightHeld = true;
+    this.pullQueued = true;
+    this._syncPullPressedClass();
+  }
+
+  _handleMouseRightRelease() {
+    if (!this.mouseRightHeld) return;
+    this.mouseRightHeld = false;
+    this._syncPullPressedClass();
+  }
+
   _bindEvents() {
-    // --- ゲーム画面全体でテキスト選択・長押しメニュー・ピンチ拡大を抑止（iOS Safari 対策）---
+    // --- ゲーム画面全体でテキスト選択・長押しメニュー・右クリックメニュー・ピンチ拡大を抑止 ---
     const preventDefault = (e) => e.preventDefault();
     const preventNonInputDefault = (e) => {
       if (this._isEditableTarget(e.target)) return;
@@ -153,10 +194,72 @@ export class PlayerInputController {
     guardTouchControl(this.pushBtnEl);
     guardTouchControl(this.pullBtnEl);
 
-    // --- スライドパッド（タッチ＋マウスドラッグ）---
+    // --- PCマウス操作（キャンバス上：左クリック＝押し／長押し溜め、右クリック＝引き）---
+    // スライドパッドや各ボタン上のクリックは該当要素で受け取るため、キャンバス直撃時のみ発火する。
+    if (this.canvasEl) {
+      this.canvasEl.addEventListener('contextmenu', preventDefault);
+
+      this.canvasEl.addEventListener('pointerdown', (e) => {
+        if (!this.enabled || e.pointerType !== 'mouse') return;
+        if (e.button === 0) {
+          e.preventDefault();
+          this.onUnlockAudio?.();
+          this.mousePushHeld = true;
+          this._syncPushPressedClass();
+        } else if (e.button === 2) {
+          e.preventDefault();
+          this.onUnlockAudio?.();
+          this._handleMouseRightPress();
+        }
+      });
+
+      // 左クリック押し続け中に右クリックを同時押し（コード入力）した場合にも対応
+      this.canvasEl.addEventListener('pointermove', (e) => {
+        if (e.pointerType !== 'mouse') return;
+        if (!this.enabled) return;
+        if (typeof e.buttons === 'number') {
+          if ((e.buttons & 2) !== 0 && !this.mouseRightHeld) {
+            this.onUnlockAudio?.();
+            this._handleMouseRightPress();
+          } else if ((e.buttons & 2) === 0 && this.mouseRightHeld) {
+            this._handleMouseRightRelease();
+          }
+          if ((e.buttons & 1) === 0 && this.mousePushHeld) {
+            this.mousePushHeld = false;
+            this._syncPushPressedClass();
+          }
+        }
+      });
+    }
+
+    // キャンバス外でマウスボタンを離しても押しっぱなしにならないよう window で解放を検知
+    const releaseCanvasMouse = (e) => {
+      if (e.pointerType && e.pointerType !== 'mouse') return;
+      const buttons = typeof e.buttons === 'number' ? e.buttons : null;
+      if (this.mousePushHeld && (e.button === 0 || (buttons !== null && (buttons & 1) === 0))) {
+        this.mousePushHeld = false;
+        this._syncPushPressedClass();
+      }
+      if (this.mouseRightHeld && (e.button === 2 || (buttons !== null && (buttons & 2) === 0))) {
+        this._handleMouseRightRelease();
+      }
+    };
+    window.addEventListener('pointerup', releaseCanvasMouse);
+    window.addEventListener('pointercancel', releaseCanvasMouse);
+
+    // --- スライドパッド（タッチ＋マウス左ドラッグ）---
     if (this.padEl) {
       this.padEl.addEventListener('pointerdown', (e) => {
         if (!this.enabled) return;
+        if (e.pointerType === 'mouse' && e.button !== 0) {
+          // スライドパッド上での右クリックは誤操作を防ぎつつ引き技として受付
+          if (e.button === 2) {
+            e.preventDefault();
+            this.onUnlockAudio?.();
+            this._handleMouseRightPress();
+          }
+          return;
+        }
         e.preventDefault();
         this.onUnlockAudio?.();
         if (this.stickPointerId !== null) return;
@@ -179,6 +282,14 @@ export class PlayerInputController {
         if (e.pointerId !== this.stickPointerId) return;
         e.preventDefault();
         this._updateStickFromPoint(e.clientX, e.clientY);
+        // マウスでスライドパッドをドラッグしながら右クリックで引き技を出せるようにする
+        if (e.pointerType === 'mouse' && typeof e.buttons === 'number') {
+          if ((e.buttons & 2) !== 0 && !this.mouseRightHeld) {
+            this._handleMouseRightPress();
+          } else if ((e.buttons & 2) === 0 && this.mouseRightHeld) {
+            this._handleMouseRightRelease();
+          }
+        }
       });
 
       const endStick = (e) => {
@@ -195,10 +306,18 @@ export class PlayerInputController {
       this.padEl.addEventListener('lostpointercapture', endStick);
     }
 
-    // --- 「押す」ボタン（タップで通常押し／長押しで溜め押し）---
+    // --- 「押す」ボタン（タップ／マウス左クリックで通常押し・長押しで溜め押し）---
     if (this.pushBtnEl) {
       this.pushBtnEl.addEventListener('pointerdown', (e) => {
         if (!this.enabled) return;
+        if (e.pointerType === 'mouse' && e.button !== 0) {
+          if (e.button === 2) {
+            e.preventDefault();
+            this.onUnlockAudio?.();
+            this._handleMouseRightPress();
+          }
+          return;
+        }
         e.preventDefault();
         this.onUnlockAudio?.();
         if (this.pushPointerId !== null) return;
@@ -209,7 +328,7 @@ export class PlayerInputController {
           // 一部ブラウザでキャプチャ不可の場合は無視
         }
         this.pointerPushHeld = true;
-        this.pushBtnEl.classList.add('is-pressed');
+        this._syncPushPressedClass();
       });
 
       const endPush = (e) => {
@@ -217,7 +336,7 @@ export class PlayerInputController {
         e.preventDefault();
         this.pushPointerId = null;
         this.pointerPushHeld = false;
-        this.pushBtnEl.classList.remove('is-pressed');
+        this._syncPushPressedClass();
       };
       this.pushBtnEl.addEventListener('pointerup', endPush);
       this.pushBtnEl.addEventListener('pointercancel', endPush);
@@ -228,14 +347,17 @@ export class PlayerInputController {
     if (this.pullBtnEl) {
       this.pullBtnEl.addEventListener('pointerdown', (e) => {
         if (!this.enabled) return;
+        if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 2) return;
         e.preventDefault();
         this.onUnlockAudio?.();
         this.pullQueued = true;
-        this.pullBtnEl.classList.add('is-pressed');
+        this.pointerPullHeld = true;
+        this._syncPullPressedClass();
       });
 
       const endPull = () => {
-        this.pullBtnEl.classList.remove('is-pressed');
+        this.pointerPullHeld = false;
+        this._syncPullPressedClass();
       };
       this.pullBtnEl.addEventListener('pointerup', endPull);
       this.pullBtnEl.addEventListener('pointercancel', endPull);
@@ -265,23 +387,17 @@ export class PlayerInputController {
 
       if (!e.repeat && (e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'KeyK' || e.code === 'KeyX')) {
         this.pullQueued = true;
-        this.pullBtnEl?.classList.add('is-pressed');
-      }
-      if (e.code === 'Space' || e.code === 'KeyJ' || e.code === 'KeyZ') {
-        this.pushBtnEl?.classList.add('is-pressed');
       }
 
       this.keys.add(e.code);
+      this._syncPushPressedClass();
+      this._syncPullPressedClass();
     });
 
     window.addEventListener('keyup', (e) => {
       this.keys.delete(e.code);
-      if (e.code === 'Space' || e.code === 'KeyJ' || e.code === 'KeyZ') {
-        if (!this.pointerPushHeld) this.pushBtnEl?.classList.remove('is-pressed');
-      }
-      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'KeyK' || e.code === 'KeyX') {
-        this.pullBtnEl?.classList.remove('is-pressed');
-      }
+      this._syncPushPressedClass();
+      this._syncPullPressedClass();
     });
 
     window.addEventListener('blur', () => {
