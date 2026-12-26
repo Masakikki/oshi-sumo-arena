@@ -604,10 +604,13 @@ export class MatchEngine {
     const power1 = this._computeRawAttackPower(f1, f0).power;
     const diff = power0 - power1;
 
-    if (Math.abs(diff) < 5) {
+    const clashDiffThreshold = p.push.clashDiffThreshold ?? 2.5;
+    const clashDamage = p.push.clashDamage ?? 2;
+
+    if (Math.abs(diff) < clashDiffThreshold) {
       // 互角の押し合い → 双方少し押し戻され相打ち
-      f0.balance = Math.max(1, f0.balance - 4);
-      f1.balance = Math.max(1, f1.balance - 4);
+      f0.balance = Math.max(1, f0.balance - clashDamage);
+      f1.balance = Math.max(1, f1.balance - clashDamage);
       f0.timeSinceLastHit = 0;
       f1.timeSinceLastHit = 0;
       this._enterState(f0, FIGHTER_STATE.PUSH_RECOVERY, p.push.recoveryDuration * 0.85);

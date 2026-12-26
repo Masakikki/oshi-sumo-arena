@@ -288,21 +288,30 @@ export class WrestlerRig {
     foreArm.rotation.z = side * 0.16;
     armPivot.add(foreArm);
 
-    // 大きな押し手（丸みのある自然な手のひら）
+    // 大きな押し手（丸みのある自然な手のひら＋親指）
     const palm = this._addShadow(
-      new THREE.Mesh(new THREE.SphereGeometry(0.115, 14, 12), this.palmGlowMat),
+      new THREE.Mesh(new THREE.SphereGeometry(0.128, 14, 12), this.palmGlowMat),
       true
     );
-    palm.scale.set(0.82, 0.96, 0.42);
+    palm.scale.set(0.88, 1.04, 0.44);
     palm.position.set(-side * 0.11, -0.04, -0.64);
     palm.rotation.y = side * 0.14;
     armPivot.add(palm);
+
+    const thumb = this._addShadow(
+      new THREE.Mesh(new THREE.CapsuleGeometry(0.032, 0.065, 6, 8), this.palmGlowMat),
+      true
+    );
+    thumb.position.set(-side * 0.19, 0.01, -0.62);
+    thumb.rotation.z = side * 0.72;
+    thumb.rotation.x = 0.2;
+    armPivot.add(thumb);
 
     return armPivot;
   }
 
   /**
-   * 一人称視点時のプレイヤー本体表示切替（腕だけ見せて没入感を高める）
+   * 一人称視点時のプレイヤー本体表示切替（腕・手のひらをしっかり見せて押す実感を出す）
    */
   setFirstPersonSelfView(enabled) {
     if (this.firstPersonHidden === enabled) return;
@@ -314,7 +323,7 @@ export class WrestlerRig {
       m.visible = true;
       m.castShadow = !enabled;
     }
-    const armScale = enabled ? 0.78 : 1.0;
+    const armScale = enabled ? 1.06 : 1.0;
     this.leftArmPivot.scale.setScalar(armScale);
     this.rightArmPivot.scale.setScalar(armScale);
   }
@@ -337,6 +346,11 @@ export class WrestlerRig {
       this.fallPivot.rotation.z = -fighter.facingSign * fighter.staggerDirX * easeOut * 0.45;
       this.fallPivot.position.y = -easeOut * 0.18;
       this.fallPivot.position.z = fighter.fallDirection * easeOut * 0.55;
+      if (this.firstPersonHidden) {
+        // 一人称で倒れる時は腕が画面中央を塞がないよう外側へ投げ出す
+        this.leftArmPivot.position.set(-0.62, 0.48, -0.18);
+        this.rightArmPivot.position.set(0.62, 0.48, -0.18);
+      }
       this.chargeRingMat.opacity = 0;
       this._resetEmissives();
       return;
@@ -402,99 +416,107 @@ export class WrestlerRig {
   }
 
   _updateArms(fighter, dt, timeSec) {
-    const f = Math.min(1, dt * 20);
-    // 基本の構え（スティック方向へ両手が少し寄る）
-    const aimShiftX = fighter.aimAngle * 0.16;
-
-    let leftPos = { x: -0.50 + aimShiftX, y: 0.64, z: -0.04 };
-    let rightPos = { x: 0.50 + aimShiftX, y: 0.64, z: -0.04 };
-    let leftRot = { x: 0.05, y: -fighter.aimAngle * 0.22, z: 0.05 };
-    let rightRot = { x: 0.05, y: -fighter.aimAngle * 0.22, z: -0.05 };
-
-    // 一人称の時はカメラ視界の下左右に格好良く両手が見えるように少し調整
-    if (this.firstPersonHidden) {
-      leftPos.y = 0.68;
-      rightPos.y = 0.68;
-      leftPos.z = -0.14;
-      rightPos.z = -0.14;
-    }
-
+    const f = Math.min(1, dt * 22);
+    const fp = this.firstPersonHidden;
     const st = fighter.state;
+
+    // 基本の構え（スティック方向へ両手が少し寄る）
+    const aimShiftX = fighter.aimAngle * (fp ? 0.22 : 0.16);
+    const leanReachZ = fp ? -fighter.leanForward * 0.12 : 0;
+
+    let leftPos = fp
+      ? { x: -0.36 + aimShiftX, y: 0.45, z: -0.38 + leanReachZ }
+      : { x: -0.50 + aimShiftX, y: 0.64, z: -0.04 };
+    let rightPos = fp
+      ? { x: 0.36 + aimShiftX, y: 0.45, z: -0.38 + leanReachZ }
+      : { x: 0.50 + aimShiftX, y: 0.64, z: -0.04 };
+    let leftRot = fp
+      ? { x: 0.04, y: -0.18 - fighter.aimAngle * 0.24, z: -0.10 }
+      : { x: 0.05, y: -fighter.aimAngle * 0.22, z: 0.05 };
+    let rightRot = fp
+      ? { x: 0.04, y: 0.18 - fighter.aimAngle * 0.24, z: 0.10 }
+      : { x: 0.05, y: -fighter.aimAngle * 0.22, z: -0.05 };
 
     if (fighter.telegraphType === 'push' || st === FIGHTER_STATE.PUSH_STARTUP) {
       // 押しの予備動作：両腕をグッと胸元へ引き絞る（見てから引き技で合わせられる！）
-      leftPos.z += 0.24;
-      rightPos.z += 0.24;
-      leftPos.y += 0.06;
-      rightPos.y += 0.06;
-      leftRot.x = 0.26;
-      rightRot.x = 0.26;
+      leftPos.z += fp ? 0.15 : 0.24;
+      rightPos.z += fp ? 0.15 : 0.24;
+      leftPos.y += fp ? -0.04 : 0.06;
+      rightPos.y += fp ? -0.04 : 0.06;
+      leftRot.x = fp ? 0.04 : 0.26;
+      rightRot.x = fp ? 0.04 : 0.26;
     } else if (st === FIGHTER_STATE.PUSH_ACTIVE) {
-      // 通常押し：鋭く前方へ突き出す！
-      const aimX = fighter.attackAngle * 0.36;
-      leftPos.x = -0.34 + aimX;
-      rightPos.x = 0.34 + aimX;
-      leftPos.z = -0.52;
-      rightPos.z = -0.52;
-      leftRot.x = -0.18;
-      rightRot.x = -0.18;
-      leftRot.y = -fighter.attackAngle * 0.35;
-      rightRot.y = -fighter.attackAngle * 0.35;
+      // 通常押し：鋭く前方へ突き出し、相手の胸をガシッと捉える！
+      const aimX = fighter.attackAngle * (fp ? 0.34 : 0.36);
+      leftPos.x = (fp ? -0.22 : -0.34) + aimX;
+      rightPos.x = (fp ? 0.22 : 0.34) + aimX;
+      leftPos.y = fp ? 0.52 : 0.64;
+      rightPos.y = fp ? 0.52 : 0.64;
+      leftPos.z = fp ? -0.82 : -0.52;
+      rightPos.z = fp ? -0.82 : -0.52;
+      leftRot.x = fp ? -0.08 : -0.18;
+      rightRot.x = fp ? -0.08 : -0.18;
+      leftRot.y = (fp ? -0.14 : 0) - fighter.attackAngle * 0.35;
+      rightRot.y = (fp ? 0.14 : 0) - fighter.attackAngle * 0.35;
     } else if (st === FIGHTER_STATE.CHARGING || fighter.telegraphType === 'charge' || st === FIGHTER_STATE.CHARGE_STARTUP) {
-      // 溜め押し準備：深く大きく両肘を引き、力を蓄える
+      // 溜め押し準備：低く深く両肘を引き、視界を塞がず力を蓄える
       const r = st === FIGHTER_STATE.CHARGING ? fighter.chargeRatio : 0.4;
-      const pullBack = 0.26 + r * 0.20;
-      leftPos.x = -0.60 - r * 0.06;
-      rightPos.x = 0.60 + r * 0.06;
+      const pullBack = (fp ? 0.16 : 0.26) + r * (fp ? 0.12 : 0.20);
+      leftPos.x = (fp ? -0.42 : -0.60) - r * 0.05;
+      rightPos.x = (fp ? 0.42 : 0.60) + r * 0.05;
       leftPos.z += pullBack;
       rightPos.z += pullBack;
-      leftPos.y -= 0.08;
-      rightPos.y -= 0.08;
-      leftRot.x = 0.35;
-      rightRot.x = 0.35;
-      leftRot.z = 0.22;
-      rightRot.z = -0.22;
+      leftPos.y -= fp ? 0.10 : 0.08;
+      rightPos.y -= fp ? 0.10 : 0.08;
+      leftRot.x = fp ? -0.06 : 0.35;
+      rightRot.x = fp ? -0.06 : 0.35;
+      leftRot.z = fp ? 0.10 : 0.22;
+      rightRot.z = fp ? -0.10 : -0.22;
     } else if (st === FIGHTER_STATE.CHARGE_ACTIVE) {
-      // 溜め押し発射：渾身の全力突き出し！
-      const aimX = fighter.attackAngle * 0.42;
-      leftPos.x = -0.28 + aimX;
-      rightPos.x = 0.28 + aimX;
-      leftPos.z = -0.68;
-      rightPos.z = -0.68;
-      leftPos.y += 0.05;
-      rightPos.y += 0.05;
-      leftRot.x = -0.25;
-      rightRot.x = -0.25;
-      leftRot.y = -fighter.attackAngle * 0.42;
-      rightRot.y = -fighter.attackAngle * 0.42;
+      // 溜め押し発射：渾身の全力突き出しで相手の胸に叩き込む！
+      const aimX = fighter.attackAngle * (fp ? 0.38 : 0.42);
+      leftPos.x = (fp ? -0.19 : -0.28) + aimX;
+      rightPos.x = (fp ? 0.19 : 0.28) + aimX;
+      leftPos.z = fp ? -0.92 : -0.68;
+      rightPos.z = fp ? -0.92 : -0.68;
+      leftPos.y = fp ? 0.54 : leftPos.y + 0.05;
+      rightPos.y = fp ? 0.54 : rightPos.y + 0.05;
+      leftRot.x = fp ? -0.12 : -0.25;
+      rightRot.x = fp ? -0.12 : -0.25;
+      leftRot.y = (fp ? -0.18 : 0) - fighter.attackAngle * 0.42;
+      rightRot.y = (fp ? 0.18 : 0) - fighter.attackAngle * 0.42;
     } else if (st === FIGHTER_STATE.PULL_STARTUP || st === FIGHTER_STATE.PULL_ACTIVE) {
       // 引き技：両腕を素早く手前＆横に捌く
-      leftPos.x = -0.66;
-      rightPos.x = 0.66;
-      leftPos.z = 0.28;
-      rightPos.z = 0.28;
-      leftPos.y -= 0.06;
-      rightPos.y -= 0.06;
-      leftRot.y = 0.55;
-      rightRot.y = -0.55;
+      leftPos.x = fp ? -0.48 : -0.66;
+      rightPos.x = fp ? 0.48 : 0.66;
+      leftPos.z = fp ? -0.06 : 0.28;
+      rightPos.z = fp ? -0.06 : 0.28;
+      leftPos.y -= 0.07;
+      rightPos.y -= 0.07;
+      leftRot.y = fp ? 0.48 : 0.55;
+      rightRot.y = fp ? -0.48 : -0.55;
     } else if (st === FIGHTER_STATE.PULL_WHIFF) {
       // 空振り：大きく後ろにバランスを崩し腕が泳ぐ（一人称時はカメラ上部クリップ防止で控えめ）
-      const flail = Math.sin(timeSec * 18) * 0.25;
-      leftPos.x = -0.70;
-      rightPos.x = 0.70;
-      leftPos.y += this.firstPersonHidden ? -0.14 : 0.22;
-      rightPos.y += this.firstPersonHidden ? -0.14 : 0.22;
-      leftRot.z = (this.firstPersonHidden ? 0.28 : 0.65) + flail;
-      rightRot.z = -(this.firstPersonHidden ? 0.28 : 0.65) - flail;
+      const flail = Math.sin(timeSec * 18) * 0.22;
+      leftPos.x = fp ? -0.52 : -0.70;
+      rightPos.x = fp ? 0.52 : 0.70;
+      leftPos.z = fp ? -0.18 : leftPos.z;
+      rightPos.z = fp ? -0.18 : rightPos.z;
+      leftPos.y += fp ? -0.12 : 0.22;
+      rightPos.y += fp ? -0.12 : 0.22;
+      leftRot.z = (fp ? 0.22 : 0.65) + flail;
+      rightRot.z = -(fp ? 0.22 : 0.65) - flail;
     } else if (st === FIGHTER_STATE.STAGGER) {
       // のけぞり・つんのめり（一人称時は視界を遮らないよう下に引く）
-      leftPos.x = -0.68;
-      rightPos.x = 0.68;
-      leftPos.y += this.firstPersonHidden ? -0.18 : 0.16;
-      rightPos.y += this.firstPersonHidden ? -0.18 : 0.16;
-      leftRot.z = this.firstPersonHidden ? 0.24 : 0.55;
-      rightRot.z = this.firstPersonHidden ? -0.24 : -0.55;
-      if (!this.firstPersonHidden) {
+      leftPos.x = fp ? -0.50 : -0.68;
+      rightPos.x = fp ? 0.50 : 0.68;
+      leftPos.z = fp ? -0.20 : leftPos.z;
+      rightPos.z = fp ? -0.20 : rightPos.z;
+      leftPos.y += fp ? -0.15 : 0.16;
+      rightPos.y += fp ? -0.15 : 0.16;
+      leftRot.z = fp ? 0.20 : 0.55;
+      rightRot.z = fp ? -0.20 : -0.55;
+      if (!fp) {
         leftRot.x = fighter.staggerDirZ < 0 ? -0.45 : 0.45;
         rightRot.x = fighter.staggerDirZ < 0 ? -0.45 : 0.45;
       }

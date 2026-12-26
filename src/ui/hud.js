@@ -172,10 +172,6 @@ export class GameHud {
     if (this.els.cameraToggleBtn) {
       this.els.cameraToggleBtn.textContent = label;
     }
-    if (this.els.titleCamOverhead && this.els.titleCamFp) {
-      this.els.titleCamOverhead.classList.toggle('is-selected', !isFp);
-      this.els.titleCamFp.classList.toggle('is-selected', isFp);
-    }
   }
 
   updateMuteButton(muted) {

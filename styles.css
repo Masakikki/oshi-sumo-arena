@@ -625,33 +625,6 @@ body {
   border: 1px solid rgba(224, 180, 92, 0.35);
 }
 
-.view-selector {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-  margin-bottom: 16px;
-}
-
-.seg-btn {
-  appearance: none;
-  padding: 9px 10px;
-  border-radius: 10px;
-  border: 1px solid rgba(246, 239, 228, 0.22);
-  background: rgba(255, 255, 255, 0.05);
-  color: var(--paper-muted);
-  font-family: var(--font-sans);
-  font-size: 13px;
-  font-weight: 700;
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-
-.seg-btn.is-selected {
-  background: rgba(224, 180, 92, 0.2);
-  border-color: var(--gold);
-  color: var(--gold-strong);
-}
-
 .title-actions,
 .result-actions {
   display: flex;

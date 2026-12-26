@@ -40,8 +40,6 @@ function bootstrap() {
     helpBtn: document.getElementById('help-btn'),
     helpCloseBtn: document.getElementById('help-close-btn'),
 
-    titleCamOverhead: document.getElementById('title-cam-overhead'),
-    titleCamFp: document.getElementById('title-cam-fp'),
     startBtn: document.getElementById('start-btn'),
     titleShareBtn: document.getElementById('title-share-btn'),
 
@@ -88,8 +86,8 @@ function bootstrap() {
     GAME_PARAMS
   );
 
-  // 初期UI同期
-  syncCameraUi(CAMERA_MODE.OVERHEAD);
+  // 初期UI同期（デフォルトは一人称視点）
+  syncCameraUi(CAMERA_MODE.FIRST_PERSON);
   hud.updateMuteButton(false);
 
   const startNewMatch = () => {
@@ -116,8 +114,6 @@ function bootstrap() {
     session.resetToTitle();
   });
 
-  els.titleCamOverhead.addEventListener('click', () => syncCameraUi(CAMERA_MODE.OVERHEAD));
-  els.titleCamFp.addEventListener('click', () => syncCameraUi(CAMERA_MODE.FIRST_PERSON));
   els.cameraToggleBtn.addEventListener('click', toggleCamera);
 
   els.muteBtn.addEventListener('click', () => {

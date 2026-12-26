@@ -17,7 +17,7 @@ export const GAME_PARAMS = Object.freeze({
   /** バランス（体勢）パラメータ */
   balance: {
     max: 100,                    // 最大バランス値（0で倒れて敗北）
-    passiveRecoveryPerSec: 2.2,  // ニュートラル待機時のごく緩やかな立て直し速度（/秒）
+    passiveRecoveryPerSec: 1.1,  // ニュートラル待機時のごく緩やかな立て直し速度（/秒）
     recoveryDelayAfterHit: 1.4,  // 被弾後に立て直しが始まるまでの秒数
     leanForwardMaxPushBonus: 0.28, // 前傾（stickY=+1）時の押し威力最大ボーナス（+28%）
     leanBackMaxPushPenalty: 0.22,  // 後傾（stickY=-1）時の押し威力減少（-22%）
@@ -44,7 +44,9 @@ export const GAME_PARAMS = Object.freeze({
 
   /** 通常押し */
   push: {
-    baseDamage: 14,              // 基本バランスダメージ
+    baseDamage: 7,               // 基本バランスダメージ（1本が長く続くよう控えめに調整）
+    clashDamage: 2,              // 互角の相打ち時の双方バランス減少
+    clashDiffThreshold: 2.5,     // 相打ちとみなす威力差のしきい値
     startupDuration: 0.14,       // 予備動作（秒）※引き技の読み合い・テレグラフ用
     activeDuration: 0.10,        // 当たり判定持続（秒）
     recoveryDuration: 0.30,      // 押し後の硬直（秒）※連打防止
@@ -56,8 +58,8 @@ export const GAME_PARAMS = Object.freeze({
     holdThreshold: 0.22,         // この秒数以上「押す」長押しで溜め状態へ移行
     fullChargeDuration: 0.72,    // 溜め開始から最大威力になるまでの秒数
     maxHoldDuration: 1.45,       // 最大維持秒数（これを超えると自動発射）
-    minDamage: 20,               // 最小溜め時のバランスダメージ
-    maxDamage: 34,               // 最大溜め時のバランスダメージ
+    minDamage: 10,               // 最小溜め時のバランスダメージ
+    maxDamage: 17,               // 最大溜め時のバランスダメージ
     startupDuration: 0.15,       // 溜め発射時の踏み込み予備動作（秒）
     activeDuration: 0.12,        // 当たり判定持続（秒）
     recoveryDuration: 0.44,      // 溜め押し後の硬直（秒）
@@ -71,10 +73,10 @@ export const GAME_PARAMS = Object.freeze({
     startupDuration: 0.04,       // 出始め（秒）
     activeDuration: 0.26,        // カウンター成立受付時間（秒）
     whiffRecoveryDuration: 0.50, // 空振り時の大きな隙（秒）
-    whiffSelfBalanceLoss: 4,     // 空振り時の自損バランス
+    whiffSelfBalanceLoss: 2,     // 空振り時の自損バランス
     whiffVulnerableMultiplier: 1.45, // 空振り隙に押された時の被ダメージ倍率
-    counterBaseDamage: 22,       // 通常押しへの引きカウンター基本ダメージ
-    counterVsChargeDamage: 32,   // 溜め押しへの引きカウンター基本ダメージ
+    counterBaseDamage: 11,       // 通常押しへの引きカウンター基本ダメージ
+    counterVsChargeDamage: 16,   // 溜め押しへの引きカウンター基本ダメージ
     counterStaggerDuration: 0.50,// カウンターされた相手のつんのめり硬直（秒）
     counterSuccessRecovery: 0.24,// カウンター成功後の自分の硬直（秒）
   },
@@ -126,13 +128,18 @@ export const GAME_PARAMS = Object.freeze({
     keyStickRampSpeed: 9.0,      // キーボード入力時のスティック追従速度
   },
 
-  /** カメラ設定（一人称 / 斜め俯瞰） */
+  /** カメラ設定（デフォルト：一人称 / 試合中に斜め俯瞰へ切替可能） */
   camera: {
     transitionSpeed: 7.5,        // 視点切替の補間スピード
     firstPerson: {
       position: [0, 1.48, 0.96],
-      lookAt: [0, 1.34, -0.95],
+      lookAt: [0, 1.32, -0.95],
       fov: 58,
+      fallDropHeight: 0.26,      // 敗北転倒時のカメラ到達高さ（土俵すれすれ）
+      fallBackDistance: 1.08,    // 後方へ押されて倒れた時の後退距離
+      fallForwardDistance: 0.68, // 引きカウンターで前のめりに倒れた時の前進距離
+      fallMaxRollRad: 0.96,      // 押された方向へ倒れる最大カメラロール角（ラジアン）
+      fallLookUpOffset: 2.35,    // 仰向け転倒時に見上げる高さオフセット
     },
     overhead: {
       position: [2.55, 2.75, 2.65],
