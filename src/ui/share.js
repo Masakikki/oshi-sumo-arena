@@ -20,9 +20,10 @@ export function buildShareText(matchResult = null, profile = null) {
         : '';
     return `3D押し相撲ゲーム「押し相撲アリーナ」で真剣勝負！相手の傾きから芯を読んで押し崩せ！${titleSuffix} #押し相撲アリーナ`;
   }
-  const { won, scores, stats, kimarite, titleName } = matchResult;
+  const { won, scores, stats, kimarite, titleName, mode } = matchResult;
   const verdict = won ? '勝利！' : '惜敗…';
   const kimaritePart = kimarite?.name ? `決まり手：${kimarite.name}` : '';
+  const modeLabel = mode === 'online' ? 'オンライン対戦' : 'CPU戦';
 
   const details = [];
   if (titleName) details.push(`称号：${titleName}`);
@@ -30,7 +31,7 @@ export function buildShareText(matchResult = null, profile = null) {
   if (stats?.counters > 0) details.push(`引きカウンター${stats.counters}回`);
   const detailStr = details.length > 0 ? `（${details.join('・')}）` : '';
 
-  return `3D押し相撲「押し相撲アリーナ」CPU戦に ${scores[0]}-${scores[1]} で${verdict}${kimaritePart}${detailStr} #押し相撲アリーナ`;
+  return `3D押し相撲「押し相撲アリーナ」${modeLabel}に ${scores[0]}-${scores[1]} で${verdict}${kimaritePart}${detailStr} #押し相撲アリーナ`;
 }
 
 export async function shareMatchResult(matchResult = null, profile = null) {

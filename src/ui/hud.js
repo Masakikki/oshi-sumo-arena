@@ -19,6 +19,92 @@ export class GameHud {
     this.els = els;
     this.calloutTimer = 0;
     this.lastPhase = null;
+    this.onlineOverlayVisible = false;
+  }
+
+  setMatchMode(mode, { role = 'host' } = {}) {
+    const isOnline = mode === 'online';
+    if (this.els.p1Name) {
+      this.els.p1Name.textContent = isOnline && role === 'guest' ? '西：あなた' : '東：あなた';
+    }
+    if (this.els.p2Name) {
+      if (!isOnline) {
+        this.els.p2Name.textContent = '西：CPU';
+      } else {
+        this.els.p2Name.textContent = role === 'guest' ? '東：対戦相手' : '西：対戦相手';
+      }
+    }
+    if (this.els.onlineLeaveBtn) {
+      this.els.onlineLeaveBtn.classList.toggle('is-hidden', !isOnline);
+    }
+    if (!isOnline) {
+      this.updateRematchUi({ isOnline: false });
+    }
+  }
+
+  setOnlineOverlayVisible(visible) {
+    this.onlineOverlayVisible = Boolean(visible);
+    if (this.els.onlineOverlay) {
+      this.els.onlineOverlay.classList.toggle('is-hidden', !this.onlineOverlayVisible);
+    }
+    if (this.lastPhase === MATCH_PHASE.TITLE && this.els.titleOverlay) {
+      this.els.titleOverlay.classList.toggle('is-hidden', this.onlineOverlayVisible);
+    }
+  }
+
+  resetPhaseSync() {
+    this.lastPhase = null;
+  }
+
+  updateRematchUi({ isOnline = false, localReady = false, remoteReady = false, disconnected = false } = {}) {
+    const statusEl = this.els.resultRematchStatus;
+    const btn = this.els.rematchBtn;
+
+    if (!isOnline) {
+      if (statusEl) {
+        statusEl.textContent = '';
+        statusEl.dataset.state = 'idle';
+        statusEl.classList.add('is-hidden');
+      }
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'もう一度対戦';
+      }
+      return;
+    }
+
+    if (statusEl) {
+      statusEl.classList.remove('is-hidden');
+      if (disconnected) {
+        statusEl.textContent = '対戦相手が退室しました';
+        statusEl.dataset.state = 'disconnected';
+      } else if (localReady && !remoteReady) {
+        statusEl.textContent = '相手の再戦承諾を待っています…';
+        statusEl.dataset.state = 'waiting';
+      } else if (!localReady && remoteReady) {
+        statusEl.textContent = '相手が再戦を希望しています！';
+        statusEl.dataset.state = 'requested';
+      } else {
+        statusEl.textContent = 'もう一度同じ相手と対戦できます';
+        statusEl.dataset.state = 'idle';
+      }
+    }
+
+    if (btn) {
+      if (disconnected) {
+        btn.disabled = true;
+        btn.textContent = '再戦できません';
+      } else if (localReady && !remoteReady) {
+        btn.disabled = true;
+        btn.textContent = '相手の再戦待ち…';
+      } else if (!localReady && remoteReady) {
+        btn.disabled = false;
+        btn.textContent = '再戦を承諾する';
+      } else {
+        btn.disabled = false;
+        btn.textContent = '再戦を申し込む';
+      }
+    }
   }
 
   update(state, dt) {
@@ -83,7 +169,7 @@ export class GameHud {
       const isMatchEnd = state.phase === MATCH_PHASE.MATCH_END;
       const showCombatUi = !isTitle && !isMatchEnd;
 
-      this.els.titleOverlay.classList.toggle('is-hidden', !isTitle);
+      this.els.titleOverlay.classList.toggle('is-hidden', !isTitle || this.onlineOverlayVisible);
       this.els.resultOverlay.classList.toggle('is-hidden', !isMatchEnd);
       this.els.hudTop.classList.toggle('is-hidden', isTitle);
       this.els.controlsLayer.classList.toggle('is-hidden', !showCombatUi);

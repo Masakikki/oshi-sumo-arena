@@ -42,7 +42,7 @@
     <header id="hud-top" class="hud-top is-hidden" aria-label="試合状況">
       <div class="fighter-hud fighter-hud--p1">
         <div class="fighter-hud__head">
-          <span class="fighter-name">東：あなた</span>
+          <span id="p1-name" class="fighter-name">東：あなた</span>
           <div id="p1-stars" class="stars" aria-label="あなたの勝ち星">
             <span class="star-dot"></span>
             <span class="star-dot"></span>
@@ -68,16 +68,17 @@
           <button id="camera-toggle-btn" class="tool-btn" type="button" title="視点を切り替え (Vキー)">視点：一人称</button>
           <button id="mute-btn" class="tool-btn" type="button" aria-pressed="false">音：ON</button>
           <button id="help-btn" class="tool-btn" type="button">操作</button>
+          <button id="online-leave-btn" class="tool-btn tool-btn--danger is-hidden" type="button">退室</button>
         </div>
       </div>
 
       <div class="fighter-hud fighter-hud--p2">
         <div class="fighter-hud__head">
-          <div id="p2-stars" class="stars" aria-label="CPUの勝ち星">
+          <div id="p2-stars" class="stars" aria-label="相手の勝ち星">
             <span class="star-dot"></span>
             <span class="star-dot"></span>
           </div>
-          <span class="fighter-name">西：CPU</span>
+          <span id="p2-name" class="fighter-name">西：CPU</span>
         </div>
         <div class="meter meter--balance" title="相手のバランス（体勢）">
           <div class="meter__track">
@@ -172,9 +173,94 @@
 
         <div class="title-actions">
           <button id="start-btn" class="primary-btn" type="button">CPU対戦を始める</button>
+          <button id="online-open-btn" class="online-btn" type="button">オンライン対戦</button>
           <button id="title-share-btn" class="secondary-btn" type="button">ゲームを共有</button>
         </div>
         <p class="title-footnote">試合中は上部ボタンまたは V キーで視点切替可能</p>
+      </div>
+    </section>
+
+    <!-- オンライン対戦オーバーレイ（選択・入室・相手待ち・切断） -->
+    <section id="online-overlay" class="overlay-screen is-hidden" aria-label="オンライン対戦">
+      <div class="online-card">
+        <p class="title-eyebrow">ONLINE P2P MATCH</p>
+
+        <!-- 1. メニュー選択（部屋を作る／コードを入力して入る） -->
+        <div id="online-view-menu" class="online-view">
+          <h2 class="online-heading">オンライン対戦</h2>
+          <p class="online-lead">ルームコードを使って1対1のP2P対戦ができます。</p>
+
+          <div class="online-choice-list">
+            <button id="online-create-btn" class="primary-btn online-choice-btn" type="button">
+              <span class="online-choice-btn__title">部屋を作る</span>
+              <span class="online-choice-btn__desc">ルームコードを発行して相手を待つ</span>
+            </button>
+            <button id="online-join-mode-btn" class="online-btn online-choice-btn" type="button">
+              <span class="online-choice-btn__title">コードを入力して入る</span>
+              <span class="online-choice-btn__desc">相手から聞いたルームコードで入室</span>
+            </button>
+          </div>
+
+          <div class="online-footer-actions">
+            <button id="online-menu-back-btn" class="ghost-btn" type="button">タイトルへ戻る</button>
+          </div>
+        </div>
+
+        <!-- 2. ルームコード入力 -->
+        <div id="online-view-join" class="online-view is-hidden">
+          <h2 class="online-heading">コードを入力して入る</h2>
+          <p class="online-lead">ホストが発行したルームコードを入力してください。</p>
+
+          <form id="online-join-form" class="online-join-form" novalidate>
+            <input
+              id="online-room-input"
+              class="room-code-input"
+              type="text"
+              inputmode="latin"
+              autocomplete="off"
+              autocapitalize="characters"
+              spellcheck="false"
+              maxlength="12"
+              placeholder="例: A7K3M9"
+              aria-label="ルームコード"
+            />
+            <p id="online-join-error" class="online-error is-hidden" role="alert"></p>
+            <button id="online-join-btn" class="primary-btn" type="submit">入室する</button>
+          </form>
+
+          <div class="online-footer-actions">
+            <button id="online-join-back-btn" class="ghost-btn" type="button">戻る</button>
+          </div>
+        </div>
+
+        <!-- 3. 相手待ち／P2P接続中 -->
+        <div id="online-view-waiting" class="online-view is-hidden">
+          <div class="online-spinner" aria-hidden="true"></div>
+          <h2 id="online-waiting-title" class="online-heading">対戦相手を待っています…</h2>
+
+          <div id="online-room-code-box" class="room-code-box">
+            <span class="room-code-box__label">ルームコード</span>
+            <div id="online-room-code-display" class="room-code-value">------</div>
+            <button id="online-copy-code-btn" class="secondary-btn copy-code-btn" type="button">コードをコピー</button>
+          </div>
+
+          <p id="online-waiting-sub" class="online-lead">このルームコードを対戦相手に伝えてください。</p>
+
+          <div class="online-footer-actions">
+            <button id="online-cancel-btn" class="ghost-btn" type="button">部屋を閉じる</button>
+          </div>
+        </div>
+
+        <!-- 4. 切断・接続エラー -->
+        <div id="online-view-disconnected" class="online-view is-hidden">
+          <h2 id="online-disconnect-title" class="online-heading online-heading--danger">接続が切れました</h2>
+          <p id="online-disconnect-reason" class="online-lead">対戦相手との通信が途絶えました。</p>
+
+          <div class="online-choice-list">
+            <button id="online-retry-btn" class="online-btn" type="button">オンラインメニューへ</button>
+            <button id="online-disconnect-home-btn" class="ghost-btn" type="button">タイトルへ戻る</button>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -214,6 +300,8 @@
             <dd id="stat-breaks">0 回</dd>
           </div>
         </dl>
+
+        <div id="result-rematch-status" class="rematch-status is-hidden" aria-live="polite" data-state="idle"></div>
 
         <div class="result-actions">
           <button id="rematch-btn" class="primary-btn" type="button">もう一度対戦</button>

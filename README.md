@@ -3,7 +3,7 @@
 ブラウザで遊べる、ビルド不要の **3D押し相撲ゲーム** です。  
 立ち止まって押し合い、相手の体勢（バランス）を 0 にして倒せば一本。**2本先取** で勝敗が決まります。
 
-- 現在は **CPU対戦** を実装済み（将来のルームコード式オンライン対戦を見据え、対戦ロジックを通信・描画から分離した設計です）
+- **CPU対戦** と **オンライン対戦（ルームコード式・P2P / WebRTC）** に対応（対戦ロジックを通信・描画から分離した設計）
 - **一人称視点**（デフォルト）と **斜め上視点** を試合中のボタン／`V` キーで切り替え可能
 - **ビルド不要の静的サイト構成** のため、そのまま GitHub Pages で公開できます
 
@@ -63,17 +63,30 @@
 ```text
 .
 ├── index.html                  # エントリポイント（GA4 G-ZWB1CMSTXF、Three.js importmap、UI）
-├── styles.css                  # レスポンシブUI・スマホ向けタッチパッド／ボタン装飾
+├── styles.css                  # レスポンシブUI・スマホ向けタッチパッド／ボタン・オンライン画面装飾
 ├── README.md
+├── signaling/                  # ★自前シグナリングサーバー（Cloudflare Workers + Durable Objects）
+│   ├── wrangler.toml           # Worker名: oshi-sumo-signaling
+│   ├── package.json
+│   ├── README.md               # デプロイ手順書
+│   └── src/
+│       ├── index.js            # Worker & SignalingRoom Durable Object
+│       └── room.js             # ルーム管理・SDP/ICE中継の純粋ロジック
 ├── src/
-│   ├── main.js                 # ループ制御・各モジュール接続
+│   ├── main.js                 # ループ制御・CPU/オンライン切替・各モジュール接続
 │   ├── config/
-│   │   └── params.js           # ★調整パラメータ一元管理
+│   │   ├── params.js           # ★ゲーム調整パラメータ一元管理
+│   │   └── online.js           # ★シグナリングサーバーURL・WebRTC設定（1か所で差し替え）
 │   ├── game/                   # ★純粋な対戦ロジック層（DOM・Three.js・通信から完全分離）
 │   │   ├── constants.js        # 状態・フェーズ・イベント定義・InputFrame構造
 │   │   ├── engine.js           # 固定ステップ決定論的シミュレーション（MatchEngine）
 │   │   ├── cpu.js              # CPU AIコントローラ
-│   │   └── session.js          # セッション抽象（LocalCpuSession / 将来用 OnlineRoomSessionStub）
+│   │   ├── kimarite.js         # 決まり手判定・称号解放・localStorage永続化
+│   │   ├── session.js          # セッション抽象（BaseMatchSession / LocalCpuSession）
+│   │   └── onlineSession.js    # ホスト計算・ゲスト入力送信セッション＆視点ミラーリング
+│   ├── net/
+│   │   ├── signalingClient.js  # シグナリング用WebSocketクライアント
+│   │   └── p2pTransport.js     # WebRTC DataChannel P2P通信・切断検知
 │   ├── input/
 │   │   └── controller.js       # タッチスライドパッド・ボタン・キーボード統合
 │   ├── render/
@@ -83,16 +96,20 @@
 │   ├── audio/
 │   │   └── sfx.js              # Web Audio API 効果音合成（外部音源不要）
 │   └── ui/
-│       ├── hud.js              # ゲージ・星取り・テロップ・リザルト制御
+│       ├── hud.js              # ゲージ・星取り・テロップ・リザルト・再戦状態制御
 │       └── share.js            # 共有ボタン（Web Share API / X共有フォールバック）・GA4送信
 └── tests/
-    └── engine.test.mjs         # Node標準テストランナーによる対戦ロジック自動テスト
+    ├── engine.test.mjs         # 対戦ロジック自動テスト
+    ├── kimarite.test.mjs       # 決まり手・称号・共有文テスト
+    ├── signaling.test.mjs      # シグナリングサーバー単体テスト
+    └── online.test.mjs         # オンライン対戦セッション・視点ミラー・P2P接続テスト
 ```
 
-### 将来のオンライン対戦（ルームコード式）追加に向けて
+### オンライン対戦（P2P / 自前シグナリング）の構成と設定
 
-- `src/game/engine.js` は DOM や Three.js に依存せず、決定論的 PRNG とシリアライズ可能な `InputFrame`（`{ stickX, stickY, pushHeld, pullPressed }`）のみで動作します。
-- `src/game/session.js` の `BaseMatchSession` を継承したルーム通信セッションに差し替えるだけで、描画・UI・判定ロジックを変えずにオンライン対戦へ拡張できます。
+- **ホスト権威方式**: 部屋を作ったホストが `MatchEngine` で対戦ロジックを計算し、ゲストは入力（`InputFrame`）を送信して状態とイベントを受け取ります。ゲスト側で視点を対称ミラーリングするため、両者とも手前＝自分・奥＝相手の自然な一人称／斜め上視点で遊べます。
+- **シグナリングサーバー**: `signaling/` の Cloudflare Workers + Durable Objects（`oshi-sumo-signaling`）でルーム管理と WebRTC の SDP / ICE candidate 交換のみを行います。デプロイ手順は [`signaling/README.md`](signaling/README.md) を参照してください。
+- **サーバー URL の差し替え**: デプロイ後に **[`src/config/online.js`](src/config/online.js)** の `ONLINE_CONFIG.signalingServerUrl` を書き換えてください。
 
 ---
 
@@ -106,10 +123,10 @@ python3 -m http.server 8000
 # ブラウザで http://localhost:8000/ を開く
 ```
 
-対戦ロジックの自動テスト（Node.js 18+）：
+自動テストの実行（Node.js 18+）：
 
 ```bash
-node --test tests/engine.test.mjs
+node --test tests/*.test.mjs
 ```
 
 ### GitHub Pages での公開

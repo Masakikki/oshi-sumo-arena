@@ -119,11 +119,21 @@ export class PlayerInputController {
     return input;
   }
 
+  _isEditableTarget(target) {
+    if (!target || typeof target !== 'object') return false;
+    const tag = target.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || Boolean(target.isContentEditable);
+  }
+
   _bindEvents() {
     // --- ゲーム画面全体でテキスト選択・長押しメニュー・ピンチ拡大を抑止（iOS Safari 対策）---
     const preventDefault = (e) => e.preventDefault();
-    document.addEventListener('selectstart', preventDefault);
-    document.addEventListener('contextmenu', preventDefault);
+    const preventNonInputDefault = (e) => {
+      if (this._isEditableTarget(e.target)) return;
+      e.preventDefault();
+    };
+    document.addEventListener('selectstart', preventNonInputDefault);
+    document.addEventListener('contextmenu', preventNonInputDefault);
     document.addEventListener('gesturestart', preventDefault, { passive: false });
     document.addEventListener('gesturechange', preventDefault, { passive: false });
     document.addEventListener('gestureend', preventDefault, { passive: false });
@@ -233,6 +243,9 @@ export class PlayerInputController {
 
     // --- キーボード操作 ---
     window.addEventListener('keydown', (e) => {
+      if (this._isEditableTarget(e.target) || this._isEditableTarget(document.activeElement)) {
+        return;
+      }
       if (e.code === 'KeyV' && !e.repeat) {
         this.onToggleCamera?.();
         return;

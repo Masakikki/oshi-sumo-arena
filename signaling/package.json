@@ -1,0 +1,14 @@
+{
+  "name": "oshi-sumo-signaling",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Workers + Durable Objects signaling server for Oshi Sumo Arena P2P online matches",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
