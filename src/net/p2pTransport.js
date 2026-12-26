@@ -40,9 +40,12 @@ export class P2PTransport {
     this.dc = null;
     this.remoteDescriptionSet = false;
     this.pendingIceCandidates = [];
+    this.pendingMessages = [];
+    this._signalChain = Promise.resolve();
     this.createRetryCount = 0;
 
     this.connectTimer = null;
+    this.disconnectGraceTimer = null;
     this.heartbeatTimer = null;
     this.lastPeerActivityMs = 0;
     this.closedBySelf = false;
@@ -61,6 +64,12 @@ export class P2PTransport {
 
   onMessage(cb) {
     this.messageListeners.add(cb);
+    if (this.pendingMessages.length > 0) {
+      const queued = this.pendingMessages.splice(0);
+      for (const msg of queued) {
+        cb(msg);
+      }
+    }
     return () => this.messageListeners.delete(cb);
   }
 
@@ -127,7 +136,7 @@ export class P2PTransport {
         this._initPeerConnection();
       },
       onSignal: (signal) => {
-        this._handleRemoteSignal(signal);
+        this._enqueueRemoteSignal(signal);
       },
       onPeerLeft: () => {
         // SDP 交換完了後はホスト側 DataChannel 開通に伴うシグナリング終了の可能性があるため中断しない
@@ -211,9 +220,13 @@ export class P2PTransport {
   _connectSignalingAsHost(roomCode, isExplicit) {
     this.roomCode = roomCode;
     this._setState(TRANSPORT_STATE.CREATING_ROOM, { roomCode });
+    this._startConnectTimeout(
+      'シグナリングサーバーへの接続がタイムアウトしました。通信環境を確認してください。'
+    );
 
     this.signaling = this._createSignalingClient({
       onRoomCreated: (createdCode) => {
+        this._clearConnectTimeout();
         this.roomCode = createdCode;
         this._setState(TRANSPORT_STATE.WAITING_PEER, { roomCode: createdCode });
       },
@@ -223,7 +236,7 @@ export class P2PTransport {
         await this._startHostWebRtcOffer();
       },
       onSignal: (signal) => {
-        this._handleRemoteSignal(signal);
+        this._enqueueRemoteSignal(signal);
       },
       onPeerLeft: () => {
         if (this.state === TRANSPORT_STATE.CONNECTING_P2P && !this.remoteDescriptionSet) {
@@ -294,19 +307,35 @@ export class P2PTransport {
 
     pc.onconnectionstatechange = () => {
       const cs = pc.connectionState;
-      if (cs === 'failed' || cs === 'disconnected' || cs === 'closed') {
+      if (cs === 'connected') {
+        this._clearDisconnectGraceTimer();
+        return;
+      }
+      if (cs === 'disconnected') {
+        // 一時的な回線揺らぎは自然復帰を待つ（猶予経過しても戻らない場合のみ切断扱い）
+        this._startDisconnectGraceTimer('相手との接続が切れました。', 'connection_disconnected');
+        return;
+      }
+      if (cs === 'failed' || cs === 'closed') {
+        this._clearDisconnectGraceTimer();
         this._handlePeerDisconnected(
           cs === 'failed'
             ? 'P2P接続が確立または維持できませんでした。'
-            : '相手との接続が切れました。'
+            : '相手との接続が切れました。',
+          cs === 'failed' ? 'connection_failed' : 'connection_closed'
         );
       }
     };
 
     pc.oniceconnectionstatechange = () => {
       const ics = pc.iceConnectionState;
+      if (ics === 'connected' || ics === 'completed') {
+        this._clearDisconnectGraceTimer();
+        return;
+      }
       if (ics === 'failed' || ics === 'closed') {
-        this._handlePeerDisconnected('通信経路が切断されました。');
+        this._clearDisconnectGraceTimer();
+        this._handlePeerDisconnected('通信経路が切断されました。', 'ice_failed');
       }
     };
 
@@ -337,12 +366,20 @@ export class P2PTransport {
     }
   }
 
+  _enqueueRemoteSignal(signal) {
+    this._signalChain = this._signalChain.then(() => this._handleRemoteSignal(signal));
+  }
+
   async _handleRemoteSignal(signal) {
+    if (this.closedBySelf || this.state === TRANSPORT_STATE.IDLE || this.state === TRANSPORT_STATE.ERROR) {
+      return;
+    }
     try {
       if (!this.pc) {
         this._initPeerConnection();
       }
       const pc = this.pc;
+      if (!pc) return;
 
       if (signal.type === 'offer' && this.role === 'guest') {
         await pc.setRemoteDescription({ type: 'offer', sdp: signal.sdp });
@@ -361,7 +398,11 @@ export class P2PTransport {
         await this._flushPendingCandidates();
       } else if (signal.type === 'candidate' && signal.candidate) {
         if (this.remoteDescriptionSet) {
-          await pc.addIceCandidate(signal.candidate);
+          try {
+            await pc.addIceCandidate(signal.candidate);
+          } catch {
+            // IPv6/mDNS 等の個別候補失敗で P2P 全体を落とさない
+          }
         } else {
           this.pendingIceCandidates.push(signal.candidate);
         }
@@ -386,9 +427,13 @@ export class P2PTransport {
 
   _attachDataChannel(dc) {
     this.dc = dc;
+    let opened = false;
 
-    dc.onopen = () => {
+    const handleOpen = () => {
+      if (opened || this.dc !== dc || this.closedBySelf) return;
+      opened = true;
       this._clearConnectTimeout();
+      this._clearDisconnectGraceTimer();
       this.lastPeerActivityMs = Date.now();
       this._startHeartbeat();
       // P2P 確立後はシグナリング WebSocket を閉じてサーバー負荷を抑える
@@ -396,6 +441,8 @@ export class P2PTransport {
       this.signaling = null;
       this._setState(TRANSPORT_STATE.CONNECTED, { roomCode: this.roomCode, role: this.role });
     };
+
+    dc.onopen = handleOpen;
 
     dc.onmessage = (event) => {
       this.lastPeerActivityMs = Date.now();
@@ -420,6 +467,14 @@ export class P2PTransport {
         return;
       }
 
+      if (this.messageListeners.size === 0) {
+        // 接続直後の最初のメッセージ（match_start 等）をリスナー登録まで保持
+        if (this.pendingMessages.length < 32) {
+          this.pendingMessages.push(msg);
+        }
+        return;
+      }
+
       for (const listener of this.messageListeners) {
         listener(msg);
       }
@@ -432,6 +487,11 @@ export class P2PTransport {
     dc.onerror = () => {
       this._handlePeerDisconnected('通信エラーにより切断されました。', 'channel_error');
     };
+
+    // Chrome / Safari のゲスト側では ondatachannel 時点で既に readyState === 'open' の場合がある
+    if (dc.readyState === 'open') {
+      handleOpen();
+    }
   }
 
   _startConnectTimeout(message) {
@@ -442,12 +502,36 @@ export class P2PTransport {
         this._cleanup(false);
       }
     }, this.config.connectTimeoutMs);
+    if (typeof this.connectTimer.unref === 'function') this.connectTimer.unref();
   }
 
   _clearConnectTimeout() {
     if (this.connectTimer !== null) {
       clearTimeout(this.connectTimer);
       this.connectTimer = null;
+    }
+  }
+
+  _startDisconnectGraceTimer(message, code) {
+    if (this.disconnectGraceTimer !== null || this.closedBySelf) return;
+    const graceMs = this.config.disconnectedGraceMs ?? 5000;
+    this.disconnectGraceTimer = setTimeout(() => {
+      this.disconnectGraceTimer = null;
+      if (
+        !this.closedBySelf &&
+        this.pc &&
+        (this.pc.connectionState === 'disconnected' || this.pc.connectionState === 'failed')
+      ) {
+        this._handlePeerDisconnected(message, code);
+      }
+    }, graceMs);
+    if (typeof this.disconnectGraceTimer.unref === 'function') this.disconnectGraceTimer.unref();
+  }
+
+  _clearDisconnectGraceTimer() {
+    if (this.disconnectGraceTimer !== null) {
+      clearTimeout(this.disconnectGraceTimer);
+      this.disconnectGraceTimer = null;
     }
   }
 
@@ -464,6 +548,7 @@ export class P2PTransport {
       }
       this.send({ type: 'ping', ts: Date.now() });
     }, interval);
+    if (typeof this.heartbeatTimer.unref === 'function') this.heartbeatTimer.unref();
   }
 
   _stopHeartbeat() {
@@ -520,7 +605,9 @@ export class P2PTransport {
 
   _cleanup(resetState = false) {
     this._clearConnectTimeout();
+    this._clearDisconnectGraceTimer();
     this._stopHeartbeat();
+    this.pendingMessages = [];
     if (this.signaling) {
       this.signaling.close();
       this.signaling = null;

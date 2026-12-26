@@ -16,6 +16,7 @@ import {
   mirrorStateForGuest,
 } from '../src/game/onlineSession.js';
 import { P2PTransport, TRANSPORT_STATE } from '../src/net/p2pTransport.js';
+import { SignalingClient } from '../src/net/signalingClient.js';
 import { SignalingRoomCore } from '../signaling/src/room.js';
 import { KIMARITE } from '../src/game/kimarite.js';
 import { buildShareText } from '../src/ui/share.js';
@@ -453,4 +454,125 @@ test('オンライン対戦時の共有文にも決まり手・称号が含ま�
   assert.ok(text.includes('3D押し相撲「押し相撲アリーナ」オンライン対戦に 2-1 で勝利！'));
   assert.ok(text.includes('決まり手：突き倒し'));
   assert.ok(text.includes('称号：突き倒し巧者'));
+});
+
+test('本番シグナリングサーバーURLが wss://oshi-sumo-signaling.masakikki.workers.dev に設定されている', () => {
+  assert.equal(
+    ONLINE_CONFIG.signalingServerUrl,
+    'wss://oshi-sumo-signaling.masakikki.workers.dev'
+  );
+  assert.equal(
+    resolveSignalingWsUrl({ roomCode: 'AB12CD', role: 'host' }, ONLINE_CONFIG),
+    'wss://oshi-sumo-signaling.masakikki.workers.dev/ws?room=AB12CD&role=host'
+  );
+});
+
+test('ゲスト側 ondatachannel 時点で既に open の DataChannel・初期メッセージ保持・無効ICE候補・一時的 disconnected 復帰を正しく処理できる', async () => {
+  const dc = {
+    readyState: 'open',
+    sent: [],
+    send(data) {
+      this.sent.push(data);
+    },
+    close() {
+      this.readyState = 'closed';
+    },
+  };
+
+  let createdPc = null;
+  class EdgeCasePeerConnection {
+    constructor() {
+      this.connectionState = 'new';
+      this.iceConnectionState = 'new';
+      createdPc = this;
+    }
+    async setRemoteDescription() {}
+    async createAnswer() {
+      return { type: 'answer', sdp: 'ans' };
+    }
+    async setLocalDescription() {}
+    async addIceCandidate() {
+      throw new Error('incompatible ipv6 candidate');
+    }
+    close() {
+      this.connectionState = 'closed';
+    }
+  }
+
+  const tp = new P2PTransport({
+    config: { ...ONLINE_CONFIG, disconnectedGraceMs: 80, heartbeatIntervalMs: 60000 },
+    RTCPeerConnectionCtor: EdgeCasePeerConnection,
+  });
+
+  const errors = [];
+  const disconnects = [];
+  tp.onError((e) => errors.push(e));
+  tp.onDisconnect((d) => disconnects.push(d));
+
+  try {
+    tp.role = 'guest';
+    tp.roomCode = 'EDGE01';
+    tp.state = TRANSPORT_STATE.CONNECTING_P2P;
+    tp._initPeerConnection();
+
+    // offer 処理後に無効な ICE candidate が来ても接続エラーにならないこと
+    tp._enqueueRemoteSignal({ type: 'offer', sdp: 'off' });
+    tp._enqueueRemoteSignal({ type: 'candidate', candidate: { candidate: 'bad' } });
+    await tp._signalChain;
+    assert.equal(errors.length, 0);
+
+    // 既に readyState === 'open' の DataChannel が渡された場合でも CONNECTED へ遷移すること
+    createdPc.ondatachannel({ channel: dc });
+    assert.equal(tp.state, TRANSPORT_STATE.CONNECTED);
+
+    // onMessage 登録前に届いたメッセージがバッファされ、登録時に即時配送されること
+    dc.onmessage({ data: JSON.stringify({ type: 'match_start', seq: 1 }) });
+    const received = [];
+    tp.onMessage((m) => received.push(m));
+    assert.deepEqual(received, [{ type: 'match_start', seq: 1 }]);
+
+    // 一時的な disconnected が猶予時間内に connected へ戻れば切断扱いにならないこと
+    createdPc.connectionState = 'disconnected';
+    createdPc.onconnectionstatechange();
+    await new Promise((r) => setTimeout(r, 20));
+    createdPc.connectionState = 'connected';
+    createdPc.onconnectionstatechange();
+    await new Promise((r) => setTimeout(r, 90));
+    assert.equal(disconnects.length, 0);
+    assert.equal(tp.state, TRANSPORT_STATE.CONNECTED);
+  } finally {
+    tp.close(false);
+  }
+});
+
+test('SignalingClient はエラーフレーム未着のまま close code 4004 を受けても ROOM_NOT_FOUND へフォールバックする', async () => {
+  class ImmediateCloseWebSocket {
+    constructor() {
+      this.readyState = 1;
+      this.listeners = new Map();
+      queueMicrotask(() => {
+        this.readyState = 3;
+        for (const cb of this.listeners.get('close') || []) {
+          cb({ code: 4004, reason: 'ROOM_NOT_FOUND', wasClean: true });
+        }
+      });
+    }
+    addEventListener(type, cb) {
+      if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+      this.listeners.get(type).add(cb);
+    }
+    close() {}
+  }
+
+  const errors = [];
+  const client = new SignalingClient({
+    WebSocketCtor: ImmediateCloseWebSocket,
+    onError: (e) => errors.push(e),
+  });
+  client.connect({ roomCode: 'NOPE01', role: 'guest' });
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].code, 'ROOM_NOT_FOUND');
+  client.close();
 });

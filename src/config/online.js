@@ -6,13 +6,14 @@
  * 例: 'wss://oshi-sumo-signaling.<your-subdomain>.workers.dev'
  */
 export const ONLINE_CONFIG = Object.freeze({
-  // ★ シグナリングサーバーURL（デプロイ後にここを1か所だけ差し替える）
-  signalingServerUrl: 'wss://oshi-sumo-signaling.example.workers.dev',
+  // ★ シグナリングサーバーURL（デプロイ済み Cloudflare Worker）
+  signalingServerUrl: 'wss://oshi-sumo-signaling.masakikki.workers.dev',
 
   // WebRTC P2P 用公開 STUN サーバー
   iceServers: Object.freeze([
     Object.freeze({ urls: 'stun:stun.l.google.com:19302' }),
     Object.freeze({ urls: 'stun:stun1.l.google.com:19302' }),
+    Object.freeze({ urls: 'stun:stun.cloudflare.com:3478' }),
   ]),
 
   // ルームコード形式（視認しやすい文字のみ：0/O/1/I を除外）
@@ -21,6 +22,7 @@ export const ONLINE_CONFIG = Object.freeze({
 
   // 通信・タイムアウト設定
   connectTimeoutMs: 20000,
+  disconnectedGraceMs: 5000,   // 一時的な ICE disconnected からの自然復帰を待つ猶予時間
   heartbeatIntervalMs: 3000,
   heartbeatTimeoutMs: 10000,
   stateSyncIntervalFrames: 2, // 定常状態は30Hz送信（イベント・フェーズ変化時は即時送信）

@@ -1,5 +1,13 @@
 import { ONLINE_CONFIG, resolveSignalingWsUrl } from '../config/online.js';
 
+const CLOSE_CODE_ERRORS = Object.freeze({
+  4000: { code: 'INVALID_ROOM_CODE', message: 'ルームコードの形式が正しくありません。' },
+  4001: { code: 'INVALID_ROLE', message: '接続ロールが不正です。' },
+  4002: { code: 'ROOM_ALREADY_EXISTS', message: 'このルームコードはすでに使用されています。' },
+  4003: { code: 'ROOM_FULL', message: 'このルームはすでに対戦相手が揃っています。' },
+  4004: { code: 'ROOM_NOT_FOUND', message: '指定されたルームが見つかりません。コードを確認してください。' },
+});
+
 /**
  * Cloudflare Workers シグナリングサーバーと WebSocket で通信する薄いクライアント
  * （テスト時は WebSocketCtor を注入可能）
@@ -77,8 +85,14 @@ export class SignalingClient {
         this.ws = null;
       }
       if (!intentional) {
+        const closeCode = event?.code ?? 1006;
+        if (!this.lastServerError && CLOSE_CODE_ERRORS[closeCode]) {
+          // 一部ブラウザでエラーフレーム受信前に close が発火した場合のフォールバック
+          this.lastServerError = CLOSE_CODE_ERRORS[closeCode];
+          this.callbacks.onError(CLOSE_CODE_ERRORS[closeCode]);
+        }
         this.callbacks.onClose({
-          code: event?.code ?? 1006,
+          code: closeCode,
           reason: event?.reason ?? '',
           wasClean: Boolean(event?.wasClean),
           hadServerError: Boolean(this.lastServerError),
@@ -161,6 +175,7 @@ export class SignalingClient {
         }
       }
     }, 20000);
+    if (typeof this.keepaliveTimer.unref === 'function') this.keepaliveTimer.unref();
   }
 
   _stopKeepalive() {

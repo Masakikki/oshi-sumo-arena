@@ -541,11 +541,14 @@ function bootstrap() {
   );
 
   window.addEventListener('resize', () => renderer.resize());
-  window.addEventListener('beforeunload', () => {
+  const closeTransportOnUnload = () => {
     if (activeTransport) {
       activeTransport.close(true);
+      activeTransport = null;
     }
-  });
+  };
+  window.addEventListener('beforeunload', closeTransportOnUnload);
+  window.addEventListener('pagehide', closeTransportOnUnload);
 
   // --- 固定時間ステップ＋滑らか描画のメインループ ---
   const fixedDt = GAME_PARAMS.match.fixedTimeStep;
