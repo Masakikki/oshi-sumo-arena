@@ -153,3 +153,35 @@ test('2本先取で試合が決着し、同じシードと入力で決定論的�
   assert.deepEqual(r1.state.scores, r2.state.scores);
   assert.equal(r1.state.frame, r2.state.frame);
 });
+
+test('一回押した直後（動作中・硬直中）から長押しし続けても確実に溜めへ移行できる', () => {
+  const engine = new MatchEngine(GAME_PARAMS, 2026);
+  advanceToFighting(engine);
+
+  // 1) まず短押し（3フレーム押して離す）→ 通常押し発動
+  const firstPushEvents = stepFrames(engine, 6, (i) => [
+    { ...createEmptyInput(), pushHeld: i < 3 },
+    createEmptyInput(),
+  ]);
+  assert.ok(firstPushEvents.some((e) => e.type === EVENT_TYPE.PUSH_START && e.fighter === 0));
+  assert.notEqual(engine.getSnapshot().fighters[0].state, FIGHTER_STATE.IDLE);
+
+  // 2) 通常押しの動作中・硬直中からすぐ長押しを開始し、50フレーム押し続ける
+  const bufferedChargeEvents = stepFrames(engine, 50, [
+    { ...createEmptyInput(), pushHeld: true },
+    createEmptyInput(),
+  ]);
+  assert.ok(
+    bufferedChargeEvents.some((e) => e.type === EVENT_TYPE.CHARGE_START && e.fighter === 0),
+    '押し直後の長押しで硬直明けに溜め状態へ移行すること'
+  );
+  assert.equal(engine.getSnapshot().fighters[0].state, FIGHTER_STATE.CHARGING);
+
+  // 3) 離すと溜め押しが発動する
+  const releaseEvents = stepFrames(engine, 10, [createEmptyInput(), createEmptyInput()]);
+  assert.ok(
+    releaseEvents.some((e) => e.type === EVENT_TYPE.CHARGE_RELEASE && e.fighter === 0),
+    '溜め後に離すと溜め押しが発動すること'
+  );
+});
+

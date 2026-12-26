@@ -154,6 +154,8 @@ export class PlayerInputController {
       };
       this.padEl.addEventListener('pointerup', endStick);
       this.padEl.addEventListener('pointercancel', endStick);
+      this.padEl.addEventListener('lostpointercapture', endStick);
+      this.padEl.addEventListener('contextmenu', (e) => e.preventDefault());
     }
 
     // --- 「押す」ボタン（タップで通常押し／長押しで溜め押し）---
@@ -164,7 +166,11 @@ export class PlayerInputController {
         this.onUnlockAudio?.();
         if (this.pushPointerId !== null) return;
         this.pushPointerId = e.pointerId;
-        this.pushBtnEl.setPointerCapture(e.pointerId);
+        try {
+          this.pushBtnEl.setPointerCapture(e.pointerId);
+        } catch {
+          // 一部ブラウザでキャプチャ不可の場合は無視
+        }
         this.pointerPushHeld = true;
         this.pushBtnEl.classList.add('is-pressed');
       });
@@ -178,6 +184,8 @@ export class PlayerInputController {
       };
       this.pushBtnEl.addEventListener('pointerup', endPush);
       this.pushBtnEl.addEventListener('pointercancel', endPush);
+      this.pushBtnEl.addEventListener('lostpointercapture', endPush);
+      this.pushBtnEl.addEventListener('contextmenu', (e) => e.preventDefault());
     }
 
     // --- 「引く」ボタン（カウンター）---

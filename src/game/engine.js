@@ -124,10 +124,19 @@ export class MatchEngine {
     if (s.phase === MATCH_PHASE.ROUND_INTRO) {
       s.phaseTimer -= dt;
       for (let i = 0; i < 2; i++) {
-        this._updateLeanInput(s.fighters[i], normInputs[i], dt);
-        this._updateCoreMotion(s.fighters[i], dt * 0.35);
-        this._updateVisualTilt(s.fighters[i], dt);
-        s.fighters[i].prevPushHeld = normInputs[i].pushHeld;
+        const f = s.fighters[i];
+        const inp = normInputs[i];
+        this._updateLeanInput(f, inp, dt);
+        this._updateCoreMotion(f, dt * 0.35);
+        this._updateVisualTilt(f, dt);
+        if (inp.pushHeld && !f.prevPushHeld) {
+          f.pushHoldBuffered = true;
+          f.pushBufferElapsed = 0;
+        } else if (!inp.pushHeld) {
+          f.pushHoldBuffered = false;
+          f.pushBufferElapsed = 0;
+        }
+        f.prevPushHeld = inp.pushHeld;
       }
       if (s.phaseTimer <= 0) {
         s.phase = MATCH_PHASE.FIGHTING;
@@ -211,6 +220,8 @@ export class MatchEngine {
       leanForward: 0,     // -1(後傾) .. +1(前傾)
       aimAngle: 0,        // ローカル左右 -1 .. +1
       prevPushHeld: false,
+      pushHoldBuffered: false, // 硬直中に新しく押された長押し入力の先行受付フラグ
+      pushBufferElapsed: 0,    // 先行長押しの継続時間（秒）
 
       // 攻撃中パラメータ
       attackAngle: 0,       // 発動時に確定したローカル角度
@@ -262,6 +273,8 @@ export class MatchEngine {
     f.balance = this.params.balance.max;
     f.stamina = this.params.stamina.max;
     f.timeSinceLastHit = 99;
+    f.pushHoldBuffered = false;
+    f.pushBufferElapsed = 0;
     f.attackAngle = 0;
     f.attackLean = 0;
     f.attackChargeRatio = 0;
@@ -307,6 +320,29 @@ export class MatchEngine {
     f.coreHitFlashTimer = Math.max(0, f.coreHitFlashTimer - dt);
 
     const pushJustPressed = input.pushHeld && !f.prevPushHeld;
+
+    // 押し硬直・動作中・のけぞり中などに新しくボタンが押された場合は先行受付（バッファ）する。
+    // これにより「一回押した直後に長押しして溜める」操作が硬直で握り潰されなくなる。
+    if (!input.pushHeld) {
+      f.pushHoldBuffered = false;
+      f.pushBufferElapsed = 0;
+    } else if (
+      pushJustPressed &&
+      f.state !== FIGHTER_STATE.IDLE &&
+      f.state !== FIGHTER_STATE.PUSH_HOLD &&
+      f.state !== FIGHTER_STATE.CHARGING
+    ) {
+      f.pushHoldBuffered = true;
+      f.pushBufferElapsed = 0;
+    } else if (
+      f.pushHoldBuffered &&
+      f.state !== FIGHTER_STATE.IDLE &&
+      f.state !== FIGHTER_STATE.PUSH_HOLD &&
+      f.state !== FIGHTER_STATE.CHARGING
+    ) {
+      f.pushBufferElapsed += dt;
+    }
+
     const canMoveStick =
       f.state === FIGHTER_STATE.IDLE ||
       f.state === FIGHTER_STATE.PUSH_HOLD ||
@@ -337,6 +373,8 @@ export class MatchEngine {
         if (input.pullPressed) {
           if (f.stamina >= p.stamina.pullMinToExecute) {
             f.stamina = Math.max(0, f.stamina - p.stamina.pullCost);
+            f.pushHoldBuffered = false;
+            f.pushBufferElapsed = 0;
             this._enterState(f, FIGHTER_STATE.PULL_STARTUP, p.pull.startupDuration);
             f.telegraphType = null;
             events.push({ type: EVENT_TYPE.PULL_START, fighter: index });
@@ -346,14 +384,30 @@ export class MatchEngine {
           break;
         }
 
-        if (pushJustPressed) {
+        const startPushOrCharge = pushJustPressed || (f.pushHoldBuffered && input.pushHeld);
+        if (startPushOrCharge) {
+          const bufferedTime = f.pushHoldBuffered ? f.pushBufferElapsed : 0;
+          f.pushHoldBuffered = false;
+          f.pushBufferElapsed = 0;
+
           if (f.stamina < p.stamina.pushMinToExecute) {
             events.push({ type: EVENT_TYPE.STAMINA_EMPTY, fighter: index, action: 'push' });
             break;
           }
-          this._enterState(f, FIGHTER_STATE.PUSH_HOLD, p.charge.holdThreshold);
-          f.chargeHoldElapsed = 0;
-          f.chargeRatio = 0;
+
+          if (bufferedTime >= p.charge.holdThreshold && f.stamina >= p.stamina.chargeMinToStart) {
+            // 先行長押しがすでに溜めしきい値に達していれば、硬直明けと同時に即座に溜めへ移行
+            this._enterState(f, FIGHTER_STATE.CHARGING, p.charge.maxHoldDuration);
+            f.chargeHoldElapsed = 0;
+            f.chargeRatio = 0.08;
+            f.telegraphType = 'charge';
+            events.push({ type: EVENT_TYPE.CHARGE_START, fighter: index });
+          } else {
+            this._enterState(f, FIGHTER_STATE.PUSH_HOLD, p.charge.holdThreshold);
+            f.stateTimer = Math.min(bufferedTime, p.charge.holdThreshold * 0.9);
+            f.chargeHoldElapsed = 0;
+            f.chargeRatio = 0;
+          }
         }
         break;
       }
