@@ -2,6 +2,8 @@
  * 共有機能（Web Share API + X共有フォールバック）＆ GA4 イベント送信ヘルパー
  */
 
+export const GAME_SHARE_URL = 'https://x.gd/cHdtR';
+
 export function trackEvent(eventName, params = {}) {
   try {
     if (typeof window !== 'undefined' && typeof window.gtag === 'function') {
@@ -34,9 +36,14 @@ export function buildShareText(matchResult = null, profile = null) {
   return `3D押し相撲「押し相撲アリーナ」${modeLabel}に ${scores[0]}-${scores[1]} で${verdict}${kimaritePart}${detailStr} #押し相撲アリーナ`;
 }
 
+export function buildXShareIntentUrl(matchResult = null, profile = null, url = GAME_SHARE_URL) {
+  const text = buildShareText(matchResult, profile);
+  return `https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}&url=${encodeURIComponent(url)}`;
+}
+
 export async function shareMatchResult(matchResult = null, profile = null) {
   const text = buildShareText(matchResult, profile);
-  const url = window.location.href.split('#')[0];
+  const url = GAME_SHARE_URL;
 
   trackEvent('share_click', {
     has_result: Boolean(matchResult),
@@ -62,8 +69,7 @@ export async function shareMatchResult(matchResult = null, profile = null) {
   }
 
   // フォールバック：X（旧Twitter）共有インテントを開く
-  const intentUrl =
-    `https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}&url=${encodeURIComponent(url)}`;
+  const intentUrl = buildXShareIntentUrl(matchResult, profile, url);
   window.open(intentUrl, '_blank', 'noopener,noreferrer');
   trackEvent('share', { method: 'x_intent' });
   return { method: 'x_intent', shared: true };

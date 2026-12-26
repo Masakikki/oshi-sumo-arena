@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { MatchEngine } from '../src/game/engine.js';
 import { GAME_PARAMS } from '../src/config/params.js';
 import { EVENT_TYPE, MATCH_PHASE, createEmptyInput } from '../src/game/constants.js';
@@ -9,7 +10,11 @@ import {
   getTitleCatalog,
   resolveKimarite,
 } from '../src/game/kimarite.js';
-import { buildShareText } from '../src/ui/share.js';
+import {
+  GAME_SHARE_URL,
+  buildShareText,
+  buildXShareIntentUrl,
+} from '../src/ui/share.js';
 
 function createMemoryStorage() {
   const map = new Map();
@@ -106,4 +111,21 @@ test('共有文に決まり手・称号が既存フォーマットを崩さず�
   assert.ok(text.includes('決まり手：引き落とし'));
   assert.ok(text.includes('称号：引き落とし名人'));
   assert.ok(text.endsWith('#押し相撲アリーナ'));
+});
+
+test('共有URLとOGPメタタグが短縮URL https://x.gd/cHdtR に統一されている', () => {
+  assert.equal(GAME_SHARE_URL, 'https://x.gd/cHdtR');
+
+  const intent = buildXShareIntentUrl({
+    won: true,
+    scores: [2, 0],
+    kimarite: KIMARITE.OSHITAOSHI,
+    titleName: '押し倒し巧者',
+    stats: { coreHits: 0, counters: 0 },
+  });
+  const parsed = new URL(intent);
+  assert.equal(parsed.searchParams.get('url'), 'https://x.gd/cHdtR');
+
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('<meta property="og:url" content="https://x.gd/cHdtR" />'));
 });
