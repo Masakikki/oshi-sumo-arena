@@ -1,4 +1,5 @@
 import { SignalingRoomCore, isValidRoomCode, normalizeRoomCode } from './room.js';
+import { MatchmakingQueueCore, isValidClientId } from './queue.js';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -19,7 +20,7 @@ function jsonResponse(body, status = 200) {
 /**
  * Cloudflare Worker エントリポイント（oshi-sumo-signaling）
  * ルームコードごとに Durable Object インスタンスへルーティングし、
- * WebRTC の SDP / ICE candidate のみ中継します。
+ * WebRTC の SDP / ICE candidate 中継とランダムマッチ待機キューを提供します。
  */
 export default {
   async fetch(request, env) {
@@ -66,6 +67,28 @@ export default {
       return stub.fetch(request);
     }
 
+    if (url.pathname === '/matchmaking') {
+      const upgradeHeader = request.headers.get('Upgrade');
+      if (!upgradeHeader || upgradeHeader.toLowerCase() !== 'websocket') {
+        return jsonResponse(
+          { error: 'Expected WebSocket Upgrade header' },
+          426
+        );
+      }
+
+      const clientId = url.searchParams.get('clientId') || '';
+      if (!isValidClientId(clientId)) {
+        return jsonResponse(
+          { error: 'INVALID_CLIENT_ID', message: 'clientId の形式が正しくありません。' },
+          400
+        );
+      }
+
+      const id = env.MATCHMAKING_QUEUE.idFromName('global');
+      const stub = env.MATCHMAKING_QUEUE.get(id);
+      return stub.fetch(request);
+    }
+
     return jsonResponse({ error: 'Not Found' }, 404);
   },
 };
@@ -108,5 +131,46 @@ export class SignalingRoom {
 
   webSocketError(ws) {
     this.core.handleClose(ws, this.ctx.getWebSockets());
+  }
+}
+
+/**
+ * ランダムマッチ待機キューの Durable Object（WebSocket Hibernation API 対応）
+ */
+export class MatchmakingQueue {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.env = env;
+    this.core = new MatchmakingQueueCore();
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    const clientId = url.searchParams.get('clientId') || '';
+    const title = url.searchParams.get('title') || '';
+
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+
+    this.ctx.acceptWebSocket(server);
+    this.core.handleJoin(server, this.ctx.getWebSockets(), { clientId, title });
+
+    return new Response(null, {
+      status: 101,
+      webSocket: client,
+    });
+  }
+
+  webSocketMessage(ws, message) {
+    const text = typeof message === 'string' ? message : '';
+    this.core.handleMessage(ws, this.ctx.getWebSockets(), text);
+  }
+
+  webSocketClose(ws) {
+    this.core.handleClose(ws);
+  }
+
+  webSocketError(ws) {
+    this.core.handleClose(ws);
   }
 }

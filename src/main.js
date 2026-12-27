@@ -1,15 +1,28 @@
 import { GAME_PARAMS } from './config/params.js';
-import { ONLINE_CONFIG, isValidRoomCode, normalizeRoomCode } from './config/online.js';
+import {
+  ONLINE_CONFIG,
+  getOrCreateMatchmakingClientId,
+  isValidRoomCode,
+  normalizeRoomCode,
+} from './config/online.js';
 import { CAMERA_MODE, EVENT_TYPE, MATCH_PHASE } from './game/constants.js';
 import { KimariteProfileStore } from './game/kimarite.js';
 import { LocalCpuSession } from './game/session.js';
 import { OnlineGuestSession, OnlineHostSession } from './game/onlineSession.js';
+import { MatchmakingClient } from './net/matchmakingClient.js';
 import { P2PTransport, TRANSPORT_STATE } from './net/p2pTransport.js';
 import { PlayerInputController } from './input/controller.js';
 import { ArenaRenderer } from './render/scene.js';
 import { SoundEngine } from './audio/sfx.js';
 import { GameHud } from './ui/hud.js';
 import { shareMatchResult, trackEvent } from './ui/share.js';
+
+function formatElapsedTime(totalSeconds) {
+  const safeSec = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  const mins = Math.floor(safeSec / 60);
+  const secs = safeSec % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
 
 function bootstrap() {
   const els = {
@@ -59,6 +72,7 @@ function bootstrap() {
     onlineViewJoin: document.getElementById('online-view-join'),
     onlineViewWaiting: document.getElementById('online-view-waiting'),
     onlineViewDisconnected: document.getElementById('online-view-disconnected'),
+    onlineRandomBtn: document.getElementById('online-random-btn'),
     onlineCreateBtn: document.getElementById('online-create-btn'),
     onlineJoinModeBtn: document.getElementById('online-join-mode-btn'),
     onlineMenuBackBtn: document.getElementById('online-menu-back-btn'),
@@ -67,8 +81,16 @@ function bootstrap() {
     onlineJoinError: document.getElementById('online-join-error'),
     onlineJoinBtn: document.getElementById('online-join-btn'),
     onlineJoinBackBtn: document.getElementById('online-join-back-btn'),
+    onlineWaitingSpinner: document.getElementById('online-waiting-spinner'),
     onlineWaitingTitle: document.getElementById('online-waiting-title'),
     onlineWaitingSub: document.getElementById('online-waiting-sub'),
+    onlineElapsedBox: document.getElementById('online-elapsed-box'),
+    onlineElapsedTime: document.getElementById('online-elapsed-time'),
+    onlineOpponentTitleBox: document.getElementById('online-opponent-title-box'),
+    onlineOpponentTitleValue: document.getElementById('online-opponent-title-value'),
+    onlineCpuFallback: document.getElementById('online-cpu-fallback'),
+    onlineFallbackCpuBtn: document.getElementById('online-fallback-cpu-btn'),
+    onlineFallbackContinueBtn: document.getElementById('online-fallback-continue-btn'),
     onlineRoomCodeBox: document.getElementById('online-room-code-box'),
     onlineRoomCodeDisplay: document.getElementById('online-room-code-display'),
     onlineCopyCodeBtn: document.getElementById('online-copy-code-btn'),
@@ -98,9 +120,15 @@ function bootstrap() {
   const cpuSession = new LocalCpuSession(GAME_PARAMS);
   let session = cpuSession;
   let currentMode = 'cpu'; // 'cpu' | 'online'
+  let activeMatchmakingClient = null;
   let activeTransport = null;
   let activeOnlineSession = null;
-  let onlineFlowContext = 'menu'; // 'menu' | 'host' | 'join'
+  let onlineFlowContext = 'menu'; // 'menu' | 'random' | 'host' | 'join'
+  let currentOpponentTitle = '';
+  let matchmakingStartMs = 0;
+  let matchmakingElapsedTimer = null;
+  let matchmakingFallbackDismissed = false;
+  let preMatchIntroTimer = null;
   let copyResetTimer = null;
 
   const profileStore = new KimariteProfileStore(null, GAME_PARAMS);
@@ -166,6 +194,54 @@ function bootstrap() {
     els.onlineJoinError.classList.toggle('is-hidden', !message);
   };
 
+  const stopMatchmakingElapsed = () => {
+    if (matchmakingElapsedTimer !== null) {
+      clearInterval(matchmakingElapsedTimer);
+      matchmakingElapsedTimer = null;
+    }
+    els.onlineElapsedBox?.classList.add('is-hidden');
+    els.onlineCpuFallback?.classList.add('is-hidden');
+  };
+
+  const startMatchmakingElapsed = () => {
+    stopMatchmakingElapsed();
+    matchmakingStartMs = Date.now();
+    matchmakingFallbackDismissed = false;
+    if (els.onlineElapsedTime) {
+      els.onlineElapsedTime.textContent = '0:00';
+    }
+    els.onlineElapsedBox?.classList.remove('is-hidden');
+    els.onlineCpuFallback?.classList.add('is-hidden');
+
+    const fallbackSec = ONLINE_CONFIG.matchmakingFallbackPromptSec || 45;
+    matchmakingElapsedTimer = setInterval(() => {
+      const elapsedSec = Math.floor((Date.now() - matchmakingStartMs) / 1000);
+      if (els.onlineElapsedTime) {
+        els.onlineElapsedTime.textContent = formatElapsedTime(elapsedSec);
+      }
+      if (elapsedSec >= fallbackSec && !matchmakingFallbackDismissed) {
+        els.onlineCpuFallback?.classList.remove('is-hidden');
+      }
+    }, 500);
+  };
+
+  const clearPreMatchIntro = () => {
+    if (preMatchIntroTimer !== null) {
+      clearTimeout(preMatchIntroTimer);
+      preMatchIntroTimer = null;
+    }
+  };
+
+  const renderWaitingOpponentTitle = (title) => {
+    if (!els.onlineOpponentTitleBox || !els.onlineOpponentTitleValue) return;
+    if (title) {
+      els.onlineOpponentTitleValue.textContent = title;
+      els.onlineOpponentTitleBox.classList.remove('is-hidden');
+    } else {
+      els.onlineOpponentTitleBox.classList.add('is-hidden');
+    }
+  };
+
   const prepareForMatchStart = () => {
     sfx.unlock();
     pausedForHelp = false;
@@ -177,6 +253,12 @@ function bootstrap() {
   };
 
   const teardownOnline = (notifyPeer = true) => {
+    clearPreMatchIntro();
+    stopMatchmakingElapsed();
+    if (activeMatchmakingClient) {
+      activeMatchmakingClient.cancel();
+      activeMatchmakingClient = null;
+    }
     if (activeOnlineSession) {
       activeOnlineSession.dispose();
       activeOnlineSession = null;
@@ -185,6 +267,8 @@ function bootstrap() {
       activeTransport.close(notifyPeer);
       activeTransport = null;
     }
+    currentOpponentTitle = '';
+    renderWaitingOpponentTitle('');
     session = cpuSession;
     currentMode = 'cpu';
   };
@@ -215,46 +299,81 @@ function bootstrap() {
     trackEvent('match_start', { mode: 'cpu', camera: renderer.getCameraMode() });
   };
 
-  const createOnlineTransport = () => {
+  const createOnlineTransport = ({ initialOpponentTitle = '' } = {}) => {
     teardownOnline(true);
+    currentOpponentTitle = initialOpponentTitle;
     const transport = new P2PTransport({ config: ONLINE_CONFIG });
     activeTransport = transport;
 
     transport.onStateChange((state, detail) => {
       if (activeTransport !== transport) return;
 
+      const isRandom = onlineFlowContext === 'random';
+
       switch (state) {
         case TRANSPORT_STATE.CREATING_ROOM:
           showOnlineView('waiting');
-          els.onlineWaitingTitle.textContent = '部屋を作成しています…';
-          els.onlineWaitingSub.textContent = 'シグナリングサーバーへ接続しています。';
+          stopMatchmakingElapsed();
+          els.onlineWaitingSpinner?.classList.remove('is-hidden');
           els.onlineRoomCodeBox.classList.add('is-hidden');
           els.onlineCancelBtn.textContent = 'キャンセル';
+          if (isRandom) {
+            els.onlineWaitingTitle.textContent = '対戦相手が見つかりました！';
+            els.onlineWaitingSub.textContent = 'P2P 通信を準備しています。まもなく取組開始です。';
+            renderWaitingOpponentTitle(currentOpponentTitle);
+          } else {
+            els.onlineWaitingTitle.textContent = '部屋を作成しています…';
+            els.onlineWaitingSub.textContent = 'シグナリングサーバーへ接続しています。';
+            renderWaitingOpponentTitle('');
+          }
           break;
 
         case TRANSPORT_STATE.WAITING_PEER:
           showOnlineView('waiting');
-          els.onlineWaitingTitle.textContent = '対戦相手を待っています…';
-          els.onlineWaitingSub.textContent = 'このルームコードを対戦相手に伝えてください。';
-          els.onlineRoomCodeDisplay.textContent = detail.roomCode || '------';
-          els.onlineCopyCodeBtn.textContent = 'コードをコピー';
-          els.onlineRoomCodeBox.classList.remove('is-hidden');
-          els.onlineCancelBtn.textContent = '部屋を閉じる';
+          stopMatchmakingElapsed();
+          els.onlineWaitingSpinner?.classList.remove('is-hidden');
+          if (isRandom) {
+            els.onlineWaitingTitle.textContent = '対戦相手が見つかりました！';
+            els.onlineWaitingSub.textContent = '相手との P2P 接続を待っています…';
+            els.onlineRoomCodeBox.classList.add('is-hidden');
+            renderWaitingOpponentTitle(currentOpponentTitle);
+            els.onlineCancelBtn.textContent = 'キャンセル';
+          } else {
+            els.onlineWaitingTitle.textContent = '対戦相手を待っています…';
+            els.onlineWaitingSub.textContent = 'このルームコードを対戦相手に伝えてください。';
+            els.onlineRoomCodeDisplay.textContent = detail.roomCode || '------';
+            els.onlineCopyCodeBtn.textContent = 'コードをコピー';
+            els.onlineRoomCodeBox.classList.remove('is-hidden');
+            renderWaitingOpponentTitle('');
+            els.onlineCancelBtn.textContent = '部屋を閉じる';
+          }
           break;
 
         case TRANSPORT_STATE.JOINING_ROOM:
           showOnlineView('waiting');
-          els.onlineWaitingTitle.textContent = 'ルームへ入室中…';
-          els.onlineWaitingSub.textContent = `ルーム ${detail.roomCode} を確認しています。`;
+          stopMatchmakingElapsed();
+          els.onlineWaitingSpinner?.classList.remove('is-hidden');
           els.onlineRoomCodeBox.classList.add('is-hidden');
           els.onlineCancelBtn.textContent = 'キャンセル';
+          if (isRandom) {
+            els.onlineWaitingTitle.textContent = '対戦相手が見つかりました！';
+            els.onlineWaitingSub.textContent = '対戦ルームへ接続しています…';
+            renderWaitingOpponentTitle(currentOpponentTitle);
+          } else {
+            els.onlineWaitingTitle.textContent = 'ルームへ入室中…';
+            els.onlineWaitingSub.textContent = `ルーム ${detail.roomCode} を確認しています。`;
+            renderWaitingOpponentTitle('');
+          }
           break;
 
         case TRANSPORT_STATE.CONNECTING_P2P:
           showOnlineView('waiting');
-          els.onlineWaitingTitle.textContent = '相手と接続中…';
+          stopMatchmakingElapsed();
+          els.onlineWaitingSpinner?.classList.remove('is-hidden');
+          els.onlineWaitingTitle.textContent = isRandom ? '対戦相手と接続中…' : '相手と接続中…';
           els.onlineWaitingSub.textContent = 'P2P 通信を確立しています。まもなく取組開始です。';
           els.onlineRoomCodeBox.classList.add('is-hidden');
+          renderWaitingOpponentTitle(isRandom ? currentOpponentTitle : '');
           els.onlineCancelBtn.textContent = 'キャンセル';
           break;
 
@@ -266,13 +385,15 @@ function bootstrap() {
 
     transport.onError(({ code, message }) => {
       if (activeTransport !== transport) return;
+      clearPreMatchIntro();
+      stopMatchmakingElapsed();
       activeTransport = null;
+      currentOpponentTitle = '';
+      renderWaitingOpponentTitle('');
 
       const returnToJoinForm =
-        onlineFlowContext === 'join' ||
-        code === 'INVALID_ROOM_CODE' ||
-        code === 'ROOM_NOT_FOUND' ||
-        code === 'ROOM_FULL';
+        onlineFlowContext === 'join' &&
+        (code === 'INVALID_ROOM_CODE' || code === 'ROOM_NOT_FOUND' || code === 'ROOM_FULL');
 
       if (returnToJoinForm) {
         showOnlineView('join');
@@ -288,6 +409,8 @@ function bootstrap() {
 
     transport.onDisconnect(({ code, message }) => {
       if (activeTransport !== transport) return;
+      clearPreMatchIntro();
+      stopMatchmakingElapsed();
       const currentState = session.getState();
       const wasOnResult = currentState?.phase === MATCH_PHASE.MATCH_END;
 
@@ -296,6 +419,8 @@ function bootstrap() {
         activeOnlineSession = null;
       }
       activeTransport = null;
+      currentOpponentTitle = '';
+      renderWaitingOpponentTitle('');
 
       if (wasOnResult) {
         // リザルト画面表示中なら結果・共有を維持しつつ再戦ボタンのみ無効化
@@ -303,7 +428,7 @@ function bootstrap() {
         return;
       }
 
-      // 試合中の切断はタイトルへ戻しつつ切断画面を表示
+      // 試合中・開始前の切断はタイトルへ戻しつつ切断画面を表示
       session = cpuSession;
       currentMode = 'cpu';
       cpuSession.resetToTitle();
@@ -325,6 +450,8 @@ function bootstrap() {
   };
 
   const startOnlineMatchSession = (transport, role, roomCode) => {
+    clearPreMatchIntro();
+    stopMatchmakingElapsed();
     if (activeOnlineSession) {
       activeOnlineSession.dispose();
       activeOnlineSession = null;
@@ -333,6 +460,15 @@ function bootstrap() {
     currentMode = 'online';
     hud.setMatchMode('online', { role, roomCode });
     hud.updateRematchUi({ isOnline: true, localReady: false, remoteReady: false });
+
+    const localTitle = profileStore.getProfile().currentTitle?.name || '見習い押し手';
+    const matchType = onlineFlowContext === 'random' ? 'random' : 'room';
+
+    const handleOpponentTitle = (title) => {
+      if (!title) return;
+      currentOpponentTitle = title;
+      renderWaitingOpponentTitle(title);
+    };
 
     const onRematchStateChange = (rematchState) => {
       if (currentMode !== 'online') return;
@@ -343,52 +479,141 @@ function bootstrap() {
       });
     };
 
-    if (role === 'host') {
-      hideOnlineOverlay();
-      hud.resetPhaseSync();
-      prepareForMatchStart();
+    // 対戦開始前に相手の称号のみを表示する導入画面
+    showOnlineView('waiting');
+    els.onlineWaitingSpinner?.classList.add('is-hidden');
+    els.onlineRoomCodeBox.classList.add('is-hidden');
+    els.onlineWaitingTitle.textContent = '対戦相手決定！';
+    els.onlineWaitingSub.textContent = 'まもなく取組が始まります…';
+    renderWaitingOpponentTitle(currentOpponentTitle || '見習い押し手');
+    els.onlineCancelBtn.textContent = '退室';
 
-      activeOnlineSession = new OnlineHostSession(transport, {
+    if (role === 'host') {
+      const hostSession = new OnlineHostSession(transport, {
         roomCode,
         params: GAME_PARAMS,
         onlineConfig: ONLINE_CONFIG,
+        localTitle,
+        onOpponentTitle: handleOpponentTitle,
         onRematchStateChange,
         onMatchRestart: () => {
           prepareForMatchStart();
           hud.updateRematchUi({ isOnline: true, localReady: false, remoteReady: false });
         },
       });
-      session = activeOnlineSession;
-      const events = activeOnlineSession.startMatch();
-      hud.handleEvents(events);
-      sfx.handleEvents(events);
-    } else {
-      // ホストから match_start が届くまでの数ミリ秒は待機表示を維持し、タイトルのチラつきを防ぐ
-      showOnlineView('waiting');
-      els.onlineWaitingTitle.textContent = '接続完了！';
-      els.onlineWaitingSub.textContent = '取組開始を待っています…';
-      els.onlineRoomCodeBox.classList.add('is-hidden');
+      activeOnlineSession = hostSession;
+      session = hostSession;
 
-      activeOnlineSession = new OnlineGuestSession(transport, {
+      const introMs = Math.max(0, Number(ONLINE_CONFIG.preMatchIntroMs) || 2000);
+      preMatchIntroTimer = setTimeout(() => {
+        preMatchIntroTimer = null;
+        if (activeOnlineSession !== hostSession || activeTransport !== transport) return;
+        hideOnlineOverlay();
+        hud.resetPhaseSync();
+        prepareForMatchStart();
+
+        const events = hostSession.startMatch();
+        hud.handleEvents(events);
+        sfx.handleEvents(events);
+        trackEvent('match_start', {
+          mode: 'online',
+          match_type: matchType,
+          role,
+          camera: renderer.getCameraMode(),
+        });
+      }, introMs);
+    } else {
+      const guestSession = new OnlineGuestSession(transport, {
         roomCode,
         params: GAME_PARAMS,
         onlineConfig: ONLINE_CONFIG,
+        localTitle,
+        onOpponentTitle: handleOpponentTitle,
         onRematchStateChange,
         onMatchStart: () => {
+          clearPreMatchIntro();
           hideOnlineOverlay();
           hud.resetPhaseSync();
           prepareForMatchStart();
           hud.updateRematchUi({ isOnline: true, localReady: false, remoteReady: false });
         },
       });
-      session = activeOnlineSession;
-    }
+      activeOnlineSession = guestSession;
+      session = guestSession;
 
-    trackEvent('match_start', {
-      mode: 'online',
-      role,
-      camera: renderer.getCameraMode(),
+      trackEvent('match_start', {
+        mode: 'online',
+        match_type: matchType,
+        role,
+        camera: renderer.getCameraMode(),
+      });
+    }
+  };
+
+  const startRandomMatchmaking = () => {
+    if (activeMatchmakingClient?.isActive()) return;
+
+    sfx.unlock();
+    teardownOnline(true);
+    onlineFlowContext = 'random';
+    currentOpponentTitle = '';
+
+    showOnlineView('waiting');
+    els.onlineWaitingSpinner?.classList.remove('is-hidden');
+    els.onlineWaitingTitle.textContent = '対戦相手を探しています…';
+    els.onlineWaitingSub.textContent = '相手が見つかり次第、自動で対戦を開始します。';
+    els.onlineRoomCodeBox.classList.add('is-hidden');
+    renderWaitingOpponentTitle('');
+    els.onlineCancelBtn.textContent = 'キャンセル';
+    startMatchmakingElapsed();
+
+    const localTitle = profileStore.getProfile().currentTitle?.name || '見習い押し手';
+    const clientId = getOrCreateMatchmakingClientId();
+
+    const client = new MatchmakingClient({
+      config: ONLINE_CONFIG,
+      onMatched: ({ roomCode, role, opponentTitle }) => {
+        if (activeMatchmakingClient !== client) return;
+        activeMatchmakingClient = null;
+        stopMatchmakingElapsed();
+
+        const resolvedOpponentTitle = opponentTitle || '見習い押し手';
+        const transport = createOnlineTransport({ initialOpponentTitle: resolvedOpponentTitle });
+
+        if (role === 'host') {
+          transport.createRoom(roomCode, { peerJoinTimeoutMs: ONLINE_CONFIG.connectTimeoutMs });
+        } else {
+          transport.joinRoom(roomCode, {
+            retryOnNotFound: true,
+            initialDelayMs: ONLINE_CONFIG.matchedJoinInitialDelayMs,
+          });
+        }
+      },
+      onError: ({ code, message }) => {
+        if (activeMatchmakingClient !== client) return;
+        activeMatchmakingClient = null;
+        stopMatchmakingElapsed();
+        els.onlineDisconnectTitle.textContent =
+          code === 'DUPLICATE_QUEUE' ? '待機を終了しました' : 'マッチングできませんでした';
+        els.onlineDisconnectReason.textContent =
+          message || 'マッチングサーバーへ接続できませんでした。時間をおいて再度お試しください。';
+        showOnlineView('disconnected');
+      },
+      onClose: ({ hadServerError }) => {
+        if (activeMatchmakingClient !== client) return;
+        activeMatchmakingClient = null;
+        stopMatchmakingElapsed();
+        if (!hadServerError) {
+          els.onlineDisconnectTitle.textContent = '接続が切れました';
+          els.onlineDisconnectReason.textContent =
+            'マッチングサーバーとの接続が切れました。再度お試しください。';
+          showOnlineView('disconnected');
+        }
+      },
     });
+
+    activeMatchmakingClient = client;
+    client.joinQueue({ clientId, title: localTitle });
   };
 
   // --- タイトル＆試合UIイベント配線 ---
@@ -400,6 +625,8 @@ function bootstrap() {
     setJoinError('');
     showOnlineView('menu');
   });
+
+  els.onlineRandomBtn?.addEventListener('click', startRandomMatchmaking);
 
   els.onlineCreateBtn?.addEventListener('click', () => {
     sfx.unlock();
@@ -464,8 +691,20 @@ function bootstrap() {
     }
   });
 
+  els.onlineFallbackCpuBtn?.addEventListener('click', () => {
+    startCpuMatch();
+  });
+
+  els.onlineFallbackContinueBtn?.addEventListener('click', () => {
+    matchmakingFallbackDismissed = true;
+    els.onlineCpuFallback?.classList.add('is-hidden');
+  });
+
   els.onlineCancelBtn?.addEventListener('click', () => {
     teardownOnline(true);
+    hud.setMatchMode('cpu');
+    cpuSession.resetToTitle();
+    hud.resetPhaseSync();
     onlineFlowContext = 'menu';
     setJoinError('');
     showOnlineView('menu');
@@ -542,6 +781,12 @@ function bootstrap() {
 
   window.addEventListener('resize', () => renderer.resize());
   const closeTransportOnUnload = () => {
+    clearPreMatchIntro();
+    stopMatchmakingElapsed();
+    if (activeMatchmakingClient) {
+      activeMatchmakingClient.cancel();
+      activeMatchmakingClient = null;
+    }
     if (activeTransport) {
       activeTransport.close(true);
       activeTransport = null;

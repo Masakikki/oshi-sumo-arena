@@ -4,9 +4,14 @@ compatibility_date = "2025-02-01"
 
 [durable_objects]
 bindings = [
-  { name = "SIGNALING_ROOMS", class_name = "SignalingRoom" }
+  { name = "SIGNALING_ROOMS", class_name = "SignalingRoom" },
+  { name = "MATCHMAKING_QUEUE", class_name = "MatchmakingQueue" }
 ]
 
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["SignalingRoom"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["MatchmakingQueue"]

@@ -196,12 +196,16 @@
       <div class="online-card">
         <p class="title-eyebrow">ONLINE P2P MATCH</p>
 
-        <!-- 1. メニュー選択（部屋を作る／コードを入力して入る） -->
+        <!-- 1. メニュー選択（ランダム対戦／部屋を作る／コードを入力して入る） -->
         <div id="online-view-menu" class="online-view">
           <h2 class="online-heading">オンライン対戦</h2>
-          <p class="online-lead">ルームコードを使って1対1のP2P対戦ができます。</p>
+          <p class="online-lead">ランダム対戦やルームコードを使って1対1のP2P対戦ができます。</p>
 
           <div class="online-choice-list">
+            <button id="online-random-btn" class="random-btn online-choice-btn" type="button">
+              <span class="online-choice-btn__title">ランダム対戦</span>
+              <span class="online-choice-btn__desc">待機中のプレイヤーと自動マッチング</span>
+            </button>
             <button id="online-create-btn" class="primary-btn online-choice-btn" type="button">
               <span class="online-choice-btn__title">部屋を作る</span>
               <span class="online-choice-btn__desc">ルームコードを発行して相手を待つ</span>
@@ -244,10 +248,20 @@
           </div>
         </div>
 
-        <!-- 3. 相手待ち／P2P接続中 -->
+        <!-- 3. 相手待ち／ランダム待機／P2P接続中／対戦相手の称号表示 -->
         <div id="online-view-waiting" class="online-view is-hidden">
-          <div class="online-spinner" aria-hidden="true"></div>
+          <div id="online-waiting-spinner" class="online-spinner" aria-hidden="true"></div>
           <h2 id="online-waiting-title" class="online-heading">対戦相手を待っています…</h2>
+
+          <div id="online-elapsed-box" class="matchmaking-elapsed is-hidden" aria-live="off">
+            <span class="matchmaking-elapsed__label">待機時間</span>
+            <strong id="online-elapsed-time" class="matchmaking-elapsed__value">0:00</strong>
+          </div>
+
+          <div id="online-opponent-title-box" class="opponent-title-box is-hidden" aria-live="polite">
+            <span class="opponent-title-box__label">対戦相手の称号</span>
+            <strong id="online-opponent-title-value" class="opponent-title-box__value">見習い押し手</strong>
+          </div>
 
           <div id="online-room-code-box" class="room-code-box">
             <span class="room-code-box__label">ルームコード</span>
@@ -256,6 +270,15 @@
           </div>
 
           <p id="online-waiting-sub" class="online-lead">このルームコードを対戦相手に伝えてください。</p>
+
+          <div id="online-cpu-fallback" class="cpu-fallback-box is-hidden" role="region" aria-label="CPU対戦の案内">
+            <p class="cpu-fallback-box__title">CPUと対戦する？</p>
+            <p class="cpu-fallback-box__desc">45秒経っても相手が見つかりませんでした。そのまま待機を続けることもできます。</p>
+            <div class="cpu-fallback-box__actions">
+              <button id="online-fallback-cpu-btn" class="primary-btn cpu-fallback-btn" type="button">CPUと対戦する</button>
+              <button id="online-fallback-continue-btn" class="secondary-btn cpu-fallback-btn" type="button">待機を続ける</button>
+            </div>
+          </div>
 
           <div class="online-footer-actions">
             <button id="online-cancel-btn" class="ghost-btn" type="button">部屋を閉じる</button>

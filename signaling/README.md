@@ -5,9 +5,10 @@
 
 ## 構成ファイル
 
-- `wrangler.toml` — Worker 設定（Worker 名：`oshi-sumo-signaling`、Durable Object バインディング：`SIGNALING_ROOMS`）
-- `src/index.js` — Cloudflare Worker エントリポイント & `SignalingRoom` Durable Object
+- `wrangler.toml` — Worker 設定（Worker 名：`oshi-sumo-signaling`、Durable Object バインディング：`SIGNALING_ROOMS` / `MATCHMAKING_QUEUE`）
+- `src/index.js` — Cloudflare Worker エントリポイント & `SignalingRoom` / `MatchmakingQueue` Durable Object
 - `src/room.js` — ルーム管理・SDP/ICE 中継の純粋ロジック（Node.js テスト対象）
+- `src/queue.js` — ランダムマッチ待機キューの純粋ロジック（Node.js テスト対象）
 - `package.json` — `wrangler` 実行用スクリプト
 
 ---
@@ -89,6 +90,7 @@ npm run dev
 
 ## プロトコル概要
 
+### ルームコード対戦（`/ws`）
 - 接続先: `GET /ws?room=<ROOM_CODE>&role=host|guest`（WebSocket Upgrade）
 - サーバー → クライアント:
   - `room_created` / `room_joined` / `peer_joined` / `peer_left`
@@ -97,3 +99,13 @@ npm run dev
 - クライアント → サーバー:
   - `{ "type": "signal", "signal": { "type": "offer" | "answer" | "candidate", ... } }`
   - `{ "type": "ping", "ts": 1234567890 }`
+
+### ランダムマッチ待機キュー（`/matchmaking`）
+- 接続先: `GET /matchmaking?clientId=<CLIENT_ID>&title=<PLAYER_TITLE>`（WebSocket Upgrade）
+- サーバー → クライアント:
+  - `queued`（待機登録完了）
+  - `matched`（`{ roomCode, role: "host" | "guest", opponentTitle }` — 先に待っていた側が `host`）
+  - `cancelled` / `pong` / `error`（`INVALID_CLIENT_ID`, `DUPLICATE_QUEUE` 等）
+- クライアント → サーバー:
+  - `{ "type": "cancel" }`（明示キャンセル）
+  - `{ "type": "ping", "ts": 1234567890 }`（待機維持）

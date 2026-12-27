@@ -27,7 +27,17 @@ export const ONLINE_CONFIG = Object.freeze({
   heartbeatTimeoutMs: 10000,
   stateSyncIntervalFrames: 2, // 定常状態は30Hz送信（イベント・フェーズ変化時は即時送信）
   maxRemoteInputQueue: 6,
+
+  // ランダムマッチ（自動マッチング）設定
+  matchmakingFallbackPromptSec: 45, // 45秒経過で「CPUと対戦する？」を案内
+  matchmakingKeepaliveMs: 15000,
+  matchedJoinInitialDelayMs: 80,
+  matchedJoinRetryIntervalMs: 250,
+  matchedJoinMaxRetries: 16,
+  preMatchIntroMs: 2000, // 対戦開始前に相手の称号を表示する時間
 });
+
+export const MATCHMAKING_CLIENT_ID_STORAGE_KEY = 'oshi-sumo-arena:client-id:v1';
 
 /**
  * ルームコード文字列を正規化する（大文字英数字のみ抽出）
@@ -69,11 +79,64 @@ export function generateRoomCode(config = ONLINE_CONFIG, randomFn = null) {
 }
 
 /**
- * シグナリングサーバーの WebSocket URL を構築する
- * - https:// → wss://、http:// → ws:// へ自動変換
- * - 開発時は URL クエリ ?signaling=ws://localhost:8787 で一時上書き可能
+ * 同一ブラウザ・タブからの二重キュー登録を防ぐクライアント識別子を取得または生成する
  */
-export function resolveSignalingWsUrl({ roomCode, role }, config = ONLINE_CONFIG, overrideBaseUrl = null) {
+let fallbackClientId = '';
+
+export function getOrCreateMatchmakingClientId(
+  storage = null,
+  storageKey = MATCHMAKING_CLIENT_ID_STORAGE_KEY
+) {
+  let targetStorage = storage;
+  if (!targetStorage) {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        targetStorage = window.localStorage;
+      }
+    } catch {
+      targetStorage = null;
+    }
+  }
+
+  const isValidId = (val) => typeof val === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(val);
+
+  if (targetStorage) {
+    try {
+      const existing = targetStorage.getItem(storageKey);
+      if (isValidId(existing)) return existing;
+    } catch {
+      // 無視
+    }
+  } else if (isValidId(fallbackClientId)) {
+    return fallbackClientId;
+  }
+
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  let generated = 'osa_';
+  if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
+    const bytes = new Uint8Array(20);
+    globalThis.crypto.getRandomValues(bytes);
+    for (let i = 0; i < bytes.length; i++) {
+      generated += alphabet[bytes[i] % alphabet.length];
+    }
+  } else {
+    for (let i = 0; i < 20; i++) {
+      generated += alphabet[Math.floor(Math.random() * alphabet.length) % alphabet.length];
+    }
+  }
+
+  if (targetStorage) {
+    try {
+      targetStorage.setItem(storageKey, generated);
+    } catch {
+      // 保存失敗時はメモリのみ保持
+    }
+  }
+  fallbackClientId = generated;
+  return generated;
+}
+
+function resolveSignalingBaseWsUrl(config = ONLINE_CONFIG, overrideBaseUrl = null) {
   let base = overrideBaseUrl;
 
   if (!base && typeof window !== 'undefined' && window.location?.search) {
@@ -99,8 +162,39 @@ export function resolveSignalingWsUrl({ roomCode, role }, config = ONLINE_CONFIG
   } else if (/^http:\/\//i.test(wsBase)) {
     wsBase = `ws://${wsBase.slice('http://'.length)}`;
   }
+  return wsBase;
+}
 
+/**
+ * シグナリングサーバーの WebSocket URL を構築する
+ * - https:// → wss://、http:// → ws:// へ自動変換
+ * - 開発時は URL クエリ ?signaling=ws://localhost:8787 で一時上書き可能
+ */
+export function resolveSignalingWsUrl({ roomCode, role }, config = ONLINE_CONFIG, overrideBaseUrl = null) {
+  const wsBase = resolveSignalingBaseWsUrl(config, overrideBaseUrl);
   const endpoint = wsBase.endsWith('/ws') ? wsBase : `${wsBase}/ws`;
   const normalizedRoom = normalizeRoomCode(roomCode);
   return `${endpoint}?room=${encodeURIComponent(normalizedRoom)}&role=${encodeURIComponent(role)}`;
+}
+
+/**
+ * ランダムマッチ待機キューの WebSocket URL を構築する
+ */
+export function resolveMatchmakingWsUrl(
+  { clientId, title = '' },
+  config = ONLINE_CONFIG,
+  overrideBaseUrl = null
+) {
+  let wsBase = resolveSignalingBaseWsUrl(config, overrideBaseUrl);
+  if (wsBase.endsWith('/ws')) {
+    wsBase = wsBase.slice(0, -3);
+  } else if (wsBase.endsWith('/matchmaking')) {
+    wsBase = wsBase.slice(0, -'/matchmaking'.length);
+  }
+  const params = new URLSearchParams();
+  params.set('clientId', String(clientId || ''));
+  if (title) {
+    params.set('title', String(title));
+  }
+  return `${wsBase}/matchmaking?${params.toString()}`;
 }

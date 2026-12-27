@@ -131,6 +131,11 @@ export function mirrorEventForGuest(ev) {
   return next;
 }
 
+function sanitizeNetworkTitle(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 32);
+}
+
 /**
  * ホスト側オンライン対戦セッション
  * - 既存の MatchEngine をホスト側で権威的に実行する
@@ -143,6 +148,8 @@ export class OnlineHostSession extends BaseMatchSession {
       roomCode = '',
       params = GAME_PARAMS,
       onlineConfig = ONLINE_CONFIG,
+      localTitle = '',
+      onOpponentTitle = null,
       onRematchStateChange = null,
       onMatchRestart = null,
     } = {}
@@ -154,6 +161,9 @@ export class OnlineHostSession extends BaseMatchSession {
     this.localFighterIndex = 0;
     this.transport = transport;
     this.onlineConfig = onlineConfig;
+    this.localTitle = sanitizeNetworkTitle(localTitle);
+    this.opponentTitle = '';
+    this.onOpponentTitle = onOpponentTitle;
     this.onRematchStateChange = onRematchStateChange;
     this.onMatchRestart = onMatchRestart;
 
@@ -170,6 +180,9 @@ export class OnlineHostSession extends BaseMatchSession {
     this.disposed = false;
 
     this._unsubscribeMessage = this.transport.onMessage((msg) => this._handleMessage(msg));
+    if (this.localTitle) {
+      this.transport.send({ type: 'player_title', title: this.localTitle });
+    }
   }
 
   startMatch(seed = Date.now() & 0xffffffff) {
@@ -185,11 +198,15 @@ export class OnlineHostSession extends BaseMatchSession {
     this.lastSentPhase = snapshot.phase;
 
     if (!this.disposed) {
-      this.transport.send({
+      const payload = {
         type: 'match_start',
         state: snapshot,
         events,
-      });
+      };
+      if (this.localTitle) {
+        payload.hostTitle = this.localTitle;
+      }
+      this.transport.send(payload);
     }
     this._notifyRematchState();
     return events;
@@ -265,6 +282,15 @@ export class OnlineHostSession extends BaseMatchSession {
   _handleMessage(msg) {
     if (!msg || typeof msg !== 'object') return;
 
+    if (msg.type === 'player_title') {
+      const title = sanitizeNetworkTitle(msg.title);
+      if (title) {
+        this.opponentTitle = title;
+        this.onOpponentTitle?.(title);
+      }
+      return;
+    }
+
     if (msg.type === 'input' && msg.input) {
       const seq = Number(msg.seq);
       if (Number.isFinite(seq) && seq <= this.lastRemoteSeq) {
@@ -290,6 +316,14 @@ export class OnlineHostSession extends BaseMatchSession {
     }
 
     if (msg.type === 'guest_ready') {
+      const guestTitle = sanitizeNetworkTitle(msg.title);
+      if (guestTitle) {
+        this.opponentTitle = guestTitle;
+        this.onOpponentTitle?.(guestTitle);
+      }
+      if (this.localTitle) {
+        this.transport.send({ type: 'player_title', title: this.localTitle });
+      }
       const snapshot = cloneStateSnapshot(this.engine.getSnapshot());
       if (snapshot.phase !== MATCH_PHASE.TITLE) {
         this.transport.send({
@@ -331,6 +365,8 @@ export class OnlineGuestSession extends BaseMatchSession {
       roomCode = '',
       params = GAME_PARAMS,
       onlineConfig = ONLINE_CONFIG,
+      localTitle = '',
+      onOpponentTitle = null,
       onRematchStateChange = null,
       onMatchStart = null,
     } = {}
@@ -342,6 +378,9 @@ export class OnlineGuestSession extends BaseMatchSession {
     this.localFighterIndex = 1;
     this.transport = transport;
     this.onlineConfig = onlineConfig;
+    this.localTitle = sanitizeNetworkTitle(localTitle);
+    this.opponentTitle = '';
+    this.onOpponentTitle = onOpponentTitle;
     this.onRematchStateChange = onRematchStateChange;
     this.onMatchStart = onMatchStart;
 
@@ -355,7 +394,11 @@ export class OnlineGuestSession extends BaseMatchSession {
     this.remoteRematchReady = false;
 
     this._unsubscribeMessage = this.transport.onMessage((msg) => this._handleMessage(msg));
-    this.transport.send({ type: 'guest_ready' });
+    const readyMsg = { type: 'guest_ready' };
+    if (this.localTitle) {
+      readyMsg.title = this.localTitle;
+    }
+    this.transport.send(readyMsg);
   }
 
   startMatch() {
@@ -431,7 +474,21 @@ export class OnlineGuestSession extends BaseMatchSession {
   _handleMessage(msg) {
     if (!msg || typeof msg !== 'object') return;
 
+    if (msg.type === 'player_title') {
+      const title = sanitizeNetworkTitle(msg.title);
+      if (title) {
+        this.opponentTitle = title;
+        this.onOpponentTitle?.(title);
+      }
+      return;
+    }
+
     if (msg.type === 'match_start' && msg.state) {
+      const hostTitle = sanitizeNetworkTitle(msg.hostTitle);
+      if (hostTitle) {
+        this.opponentTitle = hostTitle;
+        this.onOpponentTitle?.(hostTitle);
+      }
       this.localRematchReady = false;
       this.remoteRematchReady = false;
       this.lastSentInput = null;
