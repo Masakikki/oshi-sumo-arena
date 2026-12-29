@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { PlayerInputController } from '../src/input/controller.js';
+import { bindRoomCodeInput } from '../src/ui/roomCodeInput.js';
 import { GAME_PARAMS } from '../src/config/params.js';
 
 const DT = GAME_PARAMS.match.fixedTimeStep;
@@ -202,3 +203,151 @@ test('マウスでのスライドパッド・ボタン操作および J/K キー
     env.cleanup();
   }
 });
+
+function createMockTextInput(initialValue = '') {
+  const listeners = new Map();
+  let currentValue = initialValue;
+  const writes = [];
+  const input = {
+    selectionStart: initialValue.length,
+    selectionEnd: initialValue.length,
+    get value() {
+      return currentValue;
+    },
+    set value(next) {
+      writes.push(next);
+      currentValue = String(next);
+      this.selectionStart = currentValue.length;
+      this.selectionEnd = currentValue.length;
+    },
+    // ブラウザ側のユーザー入力（IME/キーボード操作）を模倣して value を更新（アプリ書き戻し記録には含めない）
+    setBrowserValue(next, caretPos = next.length) {
+      currentValue = String(next);
+      this.selectionStart = caretPos;
+      this.selectionEnd = caretPos;
+    },
+    setSelectionRange(start, end) {
+      this.selectionStart = start;
+      this.selectionEnd = end;
+    },
+    addEventListener(type, cb) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(cb);
+    },
+    removeEventListener(type, cb) {
+      listeners.get(type)?.delete(cb);
+    },
+    dispatch(type, event = {}) {
+      for (const cb of listeners.get(type) || []) {
+        cb(event);
+      }
+    },
+    writes,
+  };
+  return input;
+}
+
+test('index.html の #online-room-input にスマホ英字キーボード用の属性がすべて付いている', () => {
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const match = html.match(/<input\b[^>]*id="online-room-input"[^>]*>/i);
+  assert.ok(match, '#online-room-input が存在すること');
+  const tag = match[0];
+  assert.ok(tag.includes('inputmode="latin"'), 'inputmode="latin" が設定されていること');
+  assert.ok(
+    tag.includes('autocapitalize="characters"'),
+    'autocapitalize="characters" が設定されていること'
+  );
+  assert.ok(tag.includes('autocomplete="off"'), 'autocomplete="off" が設定されていること');
+  assert.ok(tag.includes('autocorrect="off"'), 'autocorrect="off" が設定されていること');
+  assert.ok(tag.includes('spellcheck="false"'), 'spellcheck="false" が設定されていること');
+});
+
+test('ルームコード入力：IME変換中は value を書き戻さず、compositionend 後に整形される', () => {
+  const input = createMockTextInput('');
+  let clearErrorCalls = 0;
+  const unbind = bindRoomCodeInput(input, {
+    onClearError: () => {
+      clearErrorCalls += 1;
+    },
+  });
+
+  try {
+    // 日本語IMEで変換開始〜未確定入力（Chrome/Firefox順: compositionstart -> input -> compositionend）
+    input.dispatch('compositionstart');
+    input.setBrowserValue('あ');
+    input.dispatch('input', { isComposing: true, inputType: 'insertCompositionText' });
+    assert.equal(input.value, 'あ', '変換中は未確定文字を書き戻して破壊しないこと');
+    assert.equal(input.writes.length, 0, '変換中は value への書き戻しが一切走らないこと');
+
+    // isComposing が false 相当の古い実装でも compositionstart〜end の間は書き戻さない
+    input.setBrowserValue('あ7k3');
+    input.dispatch('input', { isComposing: false });
+    assert.equal(input.value, 'あ7k3');
+    assert.equal(input.writes.length, 0);
+
+    // 変換候補で英数字へ確定（compositionend）
+    input.setBrowserValue('a7k3m9');
+    input.dispatch('compositionend');
+    assert.equal(input.value, 'A7K3M9', '変換確定後に大文字英数字へ正規化されること');
+    assert.deepEqual(input.writes, ['A7K3M9']);
+    assert.ok(clearErrorCalls > 0, '入力時にエラー表示がクリアされること');
+
+    // Safari順: compositionend の直後に isComposing: false の input が来ても二重書き戻し・多重入力にならない
+    input.dispatch('input', { isComposing: false, inputType: 'insertFromComposition' });
+    assert.equal(input.value, 'A7K3M9');
+    assert.deepEqual(input.writes, ['A7K3M9']);
+
+    // compositionstart 無しで event.isComposing === true だけ飛ぶ環境でも書き戻さない
+    input.setBrowserValue('A7K3M9あ');
+    input.dispatch('input', { isComposing: true, inputType: 'insertCompositionText' });
+    assert.equal(input.value, 'A7K3M9あ');
+    assert.deepEqual(input.writes, ['A7K3M9']);
+
+    // 日本語文字のまま確定した場合は非英数字が除去され既存コードのみ残る
+    input.dispatch('compositionend');
+    assert.equal(input.value, 'A7K3M9');
+  } finally {
+    unbind();
+  }
+});
+
+test('ルームコード入力：通常の英数字入力・小文字→大文字化・貼り付け・途中編集が正常に動作する', () => {
+  const input = createMockTextInput('');
+  let clearErrorCalls = 0;
+  const unbind = bindRoomCodeInput(input, {
+    onClearError: () => {
+      clearErrorCalls += 1;
+    },
+  });
+
+  try {
+    // 小文字1文字入力 → 即時大文字化
+    input.setBrowserValue('a');
+    input.dispatch('input', { isComposing: false, inputType: 'insertText' });
+    assert.equal(input.value, 'A');
+
+    // すでに大文字英数字なら不要な書き戻しをしない
+    const writesBefore = input.writes.length;
+    input.setBrowserValue('A7');
+    input.dispatch('input', { isComposing: false, inputType: 'insertText' });
+    assert.equal(input.value, 'A7');
+    assert.equal(input.writes.length, writesBefore);
+
+    // ハイフン・空白・小文字を含む貼り付け
+    input.setBrowserValue(' a7-k3m9 ');
+    input.dispatch('input', { isComposing: false, inputType: 'insertFromPaste' });
+    assert.equal(input.value, 'A7K3M9');
+
+    // 文字列途中の小文字挿入でもカーソル位置が維持される
+    input.setBrowserValue('A7k3M9', 3);
+    input.dispatch('input', { isComposing: false, inputType: 'insertText' });
+    assert.equal(input.value, 'A7K3M9');
+    assert.equal(input.selectionStart, 3);
+    assert.equal(input.selectionEnd, 3);
+
+    assert.equal(clearErrorCalls, 4);
+  } finally {
+    unbind();
+  }
+});
+

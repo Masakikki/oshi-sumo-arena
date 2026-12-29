@@ -15,6 +15,7 @@ import { PlayerInputController } from './input/controller.js';
 import { ArenaRenderer } from './render/scene.js';
 import { SoundEngine } from './audio/sfx.js';
 import { GameHud } from './ui/hud.js';
+import { bindRoomCodeInput } from './ui/roomCodeInput.js';
 import { shareMatchResult, trackEvent } from './ui/share.js';
 
 function formatElapsedTime(totalSeconds) {
@@ -642,12 +643,8 @@ function bootstrap() {
     els.onlineRoomInput?.focus();
   });
 
-  els.onlineRoomInput?.addEventListener('input', () => {
-    const cleaned = normalizeRoomCode(els.onlineRoomInput.value);
-    if (els.onlineRoomInput.value !== cleaned) {
-      els.onlineRoomInput.value = cleaned;
-    }
-    setJoinError('');
+  bindRoomCodeInput(els.onlineRoomInput, {
+    onClearError: () => setJoinError(''),
   });
 
   els.onlineJoinForm?.addEventListener('submit', (e) => {
