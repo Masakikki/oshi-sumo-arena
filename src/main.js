@@ -247,6 +247,7 @@ function bootstrap() {
     sfx.unlock();
     pausedForHelp = false;
     els.helpModal.classList.add('is-hidden');
+    inputController.resetPhaseSync();
     inputController.resetState();
     inputController.setEnabled(true);
     lastMatchSummary = null;
@@ -278,6 +279,7 @@ function bootstrap() {
     teardownOnline(notifyPeer);
     pausedForHelp = false;
     els.helpModal.classList.add('is-hidden');
+    inputController.resetPhaseSync();
     inputController.resetState();
     inputController.setEnabled(false);
     hideOnlineOverlay();
@@ -295,6 +297,7 @@ function bootstrap() {
     prepareForMatchStart();
 
     const events = cpuSession.startMatch();
+    inputController.syncPhase(cpuSession.getState());
     hud.handleEvents(events);
     sfx.handleEvents(events);
     trackEvent('match_start', { mode: 'cpu', camera: renderer.getCameraMode() });
@@ -435,6 +438,7 @@ function bootstrap() {
       cpuSession.resetToTitle();
       pausedForHelp = false;
       els.helpModal.classList.add('is-hidden');
+      inputController.resetPhaseSync();
       inputController.resetState();
       inputController.setEnabled(false);
       hud.setMatchMode('cpu');
@@ -499,6 +503,7 @@ function bootstrap() {
         onRematchStateChange,
         onMatchRestart: () => {
           prepareForMatchStart();
+          inputController.syncPhase(hostSession.getState());
           hud.updateRematchUi({ isOnline: true, localReady: false, remoteReady: false });
         },
       });
@@ -514,6 +519,7 @@ function bootstrap() {
         prepareForMatchStart();
 
         const events = hostSession.startMatch();
+        inputController.syncPhase(hostSession.getState());
         hud.handleEvents(events);
         sfx.handleEvents(events);
         trackEvent('match_start', {
@@ -536,6 +542,7 @@ function bootstrap() {
           hideOnlineOverlay();
           hud.resetPhaseSync();
           prepareForMatchStart();
+          inputController.syncPhase(guestSession.getState());
           hud.updateRematchUi({ isOnline: true, localReady: false, remoteReady: false });
         },
       });
@@ -737,6 +744,7 @@ function bootstrap() {
       const res = activeOnlineSession.requestRematch();
       if (res.started) {
         prepareForMatchStart();
+        inputController.syncPhase(activeOnlineSession.getState());
         hud.handleEvents(res.events);
         sfx.handleEvents(res.events);
       }
@@ -808,6 +816,7 @@ function bootstrap() {
       accumulator += frameDt;
       while (accumulator >= fixedDt) {
         const currentState = session.getState();
+        inputController.syncPhase(currentState);
         const isPlayable =
           currentState.phase === MATCH_PHASE.FIGHTING ||
           currentState.phase === MATCH_PHASE.ROUND_INTRO;
@@ -815,6 +824,7 @@ function bootstrap() {
 
         const events = session.step(fixedDt, localInput);
         if (events.length > 0) {
+          inputController.handleEvents(events);
           renderer.handleEvents(events);
           hud.handleEvents(events);
           sfx.handleEvents(events);
@@ -859,11 +869,13 @@ function bootstrap() {
             });
           }
         }
+        inputController.syncPhase(session.getState());
         accumulator -= fixedDt;
       }
     }
 
     const latestState = session.getState();
+    inputController.syncPhase(latestState);
     hud.update(latestState, frameDt);
     renderer.render(latestState, frameDt);
   }

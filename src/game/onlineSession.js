@@ -1,6 +1,6 @@
 import { GAME_PARAMS } from '../config/params.js';
 import { ONLINE_CONFIG } from '../config/online.js';
-import { MATCH_PHASE, createEmptyInput } from './constants.js';
+import { EVENT_TYPE, MATCH_PHASE, createEmptyInput } from './constants.js';
 import { BaseMatchSession } from './session.js';
 
 function swapFighterIndex(idx) {
@@ -215,6 +215,17 @@ export class OnlineHostSession extends BaseMatchSession {
   step(dt, localInput = createEmptyInput()) {
     const remoteInput = this._consumeRemoteInput();
     const stepEvents = this.engine.step(dt, [localInput, remoteInput]);
+    if (
+      stepEvents.some(
+        (ev) =>
+          ev.type === EVENT_TYPE.ROUND_END ||
+          ev.type === EVENT_TYPE.ROUND_START ||
+          ev.type === EVENT_TYPE.MATCH_END
+      )
+    ) {
+      this.remoteInputQueue = [];
+      this.latestRemoteInput = createEmptyInput();
+    }
     const events =
       this.pendingLocalEvents.length > 0
         ? [...this.pendingLocalEvents.splice(0), ...stepEvents]
@@ -504,8 +515,22 @@ export class OnlineGuestSession extends BaseMatchSession {
     }
 
     if (msg.type === 'state' && msg.state) {
-      const wasTitle = this.mirroredState?.phase === MATCH_PHASE.TITLE;
+      const prevPhase = this.mirroredState?.phase;
+      const prevRound = this.mirroredState?.roundNumber;
+      const wasTitle = prevPhase === MATCH_PHASE.TITLE;
       this.mirroredState = mirrorStateForGuest(msg.state);
+      const nextPhase = this.mirroredState?.phase;
+      const nextRound = this.mirroredState?.roundNumber;
+      if (
+        nextRound !== prevRound ||
+        (nextPhase !== prevPhase &&
+          (nextPhase === MATCH_PHASE.ROUND_END ||
+            nextPhase === MATCH_PHASE.ROUND_INTRO ||
+            nextPhase === MATCH_PHASE.MATCH_END))
+      ) {
+        this.lastSentInput = null;
+        this.framesSinceInputSend = 0;
+      }
       if (Array.isArray(msg.events) && msg.events.length > 0) {
         this.pendingEvents.push(...msg.events.map(mirrorEventForGuest));
       }

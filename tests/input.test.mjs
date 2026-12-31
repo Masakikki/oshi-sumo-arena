@@ -4,12 +4,16 @@ import fs from 'node:fs';
 import { PlayerInputController } from '../src/input/controller.js';
 import { bindRoomCodeInput } from '../src/ui/roomCodeInput.js';
 import { GAME_PARAMS } from '../src/config/params.js';
+import { EVENT_TYPE, MATCH_PHASE, createEmptyInput } from '../src/game/constants.js';
+import { MatchEngine } from '../src/game/engine.js';
 
 const DT = GAME_PARAMS.match.fixedTimeStep;
 
 function createMockElement() {
   const listeners = new Map();
   const classes = new Set();
+  const captured = new Set();
+  const released = [];
   return {
     style: {},
     classList: {
@@ -47,7 +51,18 @@ function createMockElement() {
     getBoundingClientRect() {
       return { left: 0, top: 0, width: 120, height: 120 };
     },
-    setPointerCapture() {},
+    setPointerCapture(id) {
+      captured.add(id);
+    },
+    hasPointerCapture(id) {
+      return captured.has(id);
+    },
+    releasePointerCapture(id) {
+      captured.delete(id);
+      released.push(id);
+    },
+    _captured: captured,
+    _released: released,
   };
 }
 
@@ -58,6 +73,7 @@ function setupControllerEnv() {
   const mockWindow = createMockElement();
   const mockDocument = createMockElement();
   mockDocument.activeElement = null;
+  mockDocument.hidden = false;
 
   globalThis.window = mockWindow;
   globalThis.document = mockDocument;
@@ -84,6 +100,7 @@ function setupControllerEnv() {
     mockDocument,
     canvasEl,
     padEl,
+    knobEl,
     pushBtnEl,
     pullBtnEl,
     cleanup,
@@ -350,4 +367,262 @@ test('ルームコード入力：通常の英数字入力・小文字→大文�
     unbind();
   }
 });
+
+test('スライドパッド：pointercancel・lostpointercapture・パッド外/画面外でのpointerupで確実に中央へ戻る', () => {
+  const env = setupControllerEnv();
+  try {
+    const { controller, mockWindow, mockDocument, padEl, knobEl } = env;
+
+    const assertNeutral = (msg) => {
+      const s = controller.sample(DT);
+      assert.equal(s.stickX, 0, `${msg}: stickXが0に戻ること`);
+      assert.equal(s.stickY, 0, `${msg}: stickYが0に戻ること`);
+      assert.equal(padEl.classList.contains('is-active'), false, `${msg}: is-activeが解除されること`);
+      assert.equal(knobEl.style.transform, 'translate3d(0.0px, 0.0px, 0)', `${msg}: つまみが中央へ戻ること`);
+    };
+
+    const dragTopRight = (pointerId, timeStamp = 100) => {
+      padEl.dispatch('pointerdown', {
+        pointerType: 'touch',
+        pointerId,
+        clientX: 60,
+        clientY: 60,
+        timeStamp,
+      });
+      // パッド外（右上＝前傾・右寄り）へドラッグ（window 経由でも追従できること）
+      mockWindow.dispatch('pointermove', {
+        pointerType: 'touch',
+        pointerId,
+        clientX: 160,
+        clientY: -30,
+        timeStamp: timeStamp + 10,
+      });
+      const active = controller.sample(DT);
+      assert.ok(active.stickX > 0.5 && active.stickY > 0.5, '右上（前傾・右寄り）に入力されていること');
+      assert.equal(padEl.classList.contains('is-active'), true);
+    };
+
+    // 1) パッド外・画面外で pointerup が window にのみ届いた場合
+    dragTopRight(10, 100);
+    mockWindow.dispatch('pointerup', { pointerType: 'touch', pointerId: 10 });
+    assertNeutral('画面外pointerup');
+
+    // 2) pointercancel（window / padEl）が届いた場合
+    dragTopRight(11, 200);
+    mockWindow.dispatch('pointercancel', { pointerType: 'touch', pointerId: 11 });
+    assertNeutral('window pointercancel');
+
+    dragTopRight(12, 300);
+    padEl.dispatch('pointercancel', { pointerType: 'touch', pointerId: 12 });
+    assertNeutral('padEl pointercancel');
+
+    // 3) lostpointercapture のみ発火した場合
+    dragTopRight(13, 400);
+    padEl.dispatch('lostpointercapture', { pointerType: 'touch', pointerId: 13 });
+    assertNeutral('lostpointercapture');
+
+    // 4) setPointerCapture が失敗する環境でも window 側で追従・終了できる
+    const origCapture = padEl.setPointerCapture;
+    padEl.setPointerCapture = () => {
+      throw new Error('capture unsupported');
+    };
+    dragTopRight(14, 500);
+    mockWindow.dispatch('pointerup', { pointerType: 'touch', pointerId: 14 });
+    assertNeutral('capture失敗環境での画面外pointerup');
+    padEl.setPointerCapture = origCapture;
+
+    // 5) モバイルで pointerup/pointercancel が取りこぼされても、全指離脱の touchend / touchcancel で復帰する
+    dragTopRight(15, 600);
+    mockWindow.dispatch('touchend', { touches: [] });
+    assertNeutral('全指離脱touchendフェイルセーフ');
+
+    // 6) touchend すら取りこぼされた場合でも、次の1本指 touchstart で古いタッチが解放される
+    dragTopRight(16, 700);
+    mockWindow.dispatch('touchstart', { touches: [{ identifier: 99 }], timeStamp: 900 });
+    assertNeutral('取りこぼし後の1本指touchstart復旧');
+
+    // 7) タブ非表示（visibilitychange）や pagehide でもリセットされる
+    dragTopRight(17, 1000);
+    mockDocument.hidden = true;
+    mockDocument.dispatch('visibilitychange');
+    mockDocument.hidden = false;
+    assertNeutral('visibilitychange(hidden)');
+
+    // 終了後に新しいタッチで再び正常操作できる（張り付き固定されない）
+    dragTopRight(18, 1100);
+    padEl.dispatch('pointerup', { pointerType: 'touch', pointerId: 18 });
+    assertNeutral('復帰後の再操作');
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('スライドパッド：マルチタッチ時もパッド担当のpointerIdだけを追跡し、別の指で固定されない', () => {
+  const env = setupControllerEnv();
+  try {
+    const { controller, mockWindow, padEl, knobEl, pushBtnEl, pullBtnEl } = env;
+
+    // 指1（pointerId: 100）でスライドパッドを右上（前傾・右寄り）へ倒す
+    padEl.dispatch('pointerdown', {
+      pointerType: 'touch',
+      pointerId: 100,
+      clientX: 140,
+      clientY: -10,
+      timeStamp: 100,
+    });
+    const beforeMulti = controller.sample(DT);
+    assert.ok(beforeMulti.stickX > 0.5 && beforeMulti.stickY > 0.5);
+
+    // 指2（pointerId: 101）で「押す」ボタンを連打・離脱（残り1本指あり）
+    pushBtnEl.dispatch('pointerdown', { pointerType: 'touch', pointerId: 101, timeStamp: 120 });
+    assert.equal(controller.sample(DT).pushHeld, true);
+    mockWindow.dispatch('pointerup', { pointerType: 'touch', pointerId: 101 });
+    mockWindow.dispatch('touchend', { touches: [{ identifier: 100 }] });
+
+    // パッドは指1のまま維持され、「押す」だけ解放されていること
+    const afterPush = controller.sample(DT);
+    assert.equal(afterPush.pushHeld, false);
+    assert.ok(afterPush.stickX > 0.5 && afterPush.stickY > 0.5, '別指の押しボタン離脱でパッドが途切れないこと');
+
+    // 指3（pointerId: 102）が誤ってパッド上を触って左下へ動かし離しても、指1を上書き・終了しない
+    padEl.dispatch('pointerdown', {
+      pointerType: 'touch',
+      pointerId: 102,
+      clientX: -40,
+      clientY: 160,
+      timeStamp: 150,
+    });
+    mockWindow.dispatch('pointermove', {
+      pointerType: 'touch',
+      pointerId: 102,
+      clientX: -40,
+      clientY: 160,
+    });
+    mockWindow.dispatch('pointerup', { pointerType: 'touch', pointerId: 102 });
+    padEl.dispatch('pointercancel', { pointerType: 'touch', pointerId: 102 });
+
+    const afterThirdFinger = controller.sample(DT);
+    assert.ok(
+      afterThirdFinger.stickX > 0.5 && afterThirdFinger.stickY > 0.5,
+      '別の指がパッドを触って離しても元の指の入力が維持されること'
+    );
+
+    // 指4（pointerId: 103）で「引く」ボタンを押して画面外で離す
+    pullBtnEl.dispatch('pointerdown', { pointerType: 'touch', pointerId: 103, timeStamp: 170 });
+    assert.equal(controller.sample(DT).pullPressed, true);
+    mockWindow.dispatch('pointerup', { pointerType: 'touch', pointerId: 103 });
+    assert.equal(pullBtnEl.classList.contains('is-pressed'), false);
+
+    // 最後に指1（pointerId: 100）がパッド外で離れる → 確実に中央へ戻る
+    mockWindow.dispatch('pointerup', { pointerType: 'touch', pointerId: 100 });
+    const afterRelease = controller.sample(DT);
+    assert.equal(afterRelease.stickX, 0);
+    assert.equal(afterRelease.stickY, 0);
+    assert.equal(padEl.classList.contains('is-active'), false);
+    assert.equal(knobEl.style.transform, 'translate3d(0.0px, 0.0px, 0)');
+
+    // 次の新しい指（pointerId: 104）で即座に再操作できること
+    padEl.dispatch('pointerdown', {
+      pointerType: 'touch',
+      pointerId: 104,
+      clientX: 10,
+      clientY: 110,
+      timeStamp: 200,
+    });
+    const nextStick = controller.sample(DT);
+    assert.ok(nextStick.stickX < -0.3 && nextStick.stickY < -0.3, '解放後に新しい指で左下へ操作できること');
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('一本終了・番の切り替わり時にスライドパッド状態と力士の傾きが自然体へリセットされる', () => {
+  const env = setupControllerEnv();
+  try {
+    const { controller, mockWindow, padEl, knobEl } = env;
+
+    // 一番目：試合中にパッドを右上へ倒したまま一本終了を迎える
+    controller.resetPhaseSync();
+    controller.syncPhase({ phase: MATCH_PHASE.ROUND_INTRO, roundNumber: 1 });
+    controller.syncPhase({ phase: MATCH_PHASE.FIGHTING, roundNumber: 1 });
+
+    padEl.dispatch('pointerdown', {
+      pointerType: 'touch',
+      pointerId: 200,
+      clientX: 140,
+      clientY: -10,
+    });
+    assert.ok(controller.sample(DT).stickY > 0.5);
+
+    // 1) 一本終了（EVENT_TYPE.ROUND_END）で即座にリセット＆キャプチャ解放
+    controller.handleEvents([{ type: EVENT_TYPE.ROUND_END, round: 1, winner: 0 }]);
+    controller.syncPhase({ phase: MATCH_PHASE.ROUND_END, roundNumber: 1 });
+    assert.equal(controller.sample(DT).stickX, 0);
+    assert.equal(controller.sample(DT).stickY, 0);
+    assert.equal(padEl.classList.contains('is-active'), false);
+    assert.equal(knobEl.style.transform, 'translate3d(0.0px, 0.0px, 0)');
+    assert.ok(padEl._released.includes(200), 'キャプチャが解放されていること');
+
+    // リセット前の古い pointerId の pointermove が来ても再固定されない
+    mockWindow.dispatch('pointermove', {
+      pointerType: 'touch',
+      pointerId: 200,
+      clientX: 150,
+      clientY: -20,
+    });
+    assert.equal(controller.sample(DT).stickY, 0);
+
+    // 2) 余韻中に触れたまま次の番（ROUND_INTRO / roundNumber: 2）へ切り替わってもリセットされる
+    padEl.dispatch('pointerdown', {
+      pointerType: 'touch',
+      pointerId: 201,
+      clientX: 140,
+      clientY: -10,
+    });
+    assert.ok(controller.sample(DT).stickY > 0.5);
+
+    controller.syncPhase({ phase: MATCH_PHASE.ROUND_INTRO, roundNumber: 2 });
+    assert.equal(controller.sample(DT).stickX, 0);
+    assert.equal(controller.sample(DT).stickY, 0);
+    assert.equal(knobEl.style.transform, 'translate3d(0.0px, 0.0px, 0)');
+
+    // 3) 次の番の ROUND_INTRO 中に改めて構えた入力は FIGHTING 開始で消されないこと
+    padEl.dispatch('pointerdown', {
+      pointerType: 'touch',
+      pointerId: 202,
+      clientX: 120,
+      clientY: 10,
+    });
+    controller.syncPhase({ phase: MATCH_PHASE.FIGHTING, roundNumber: 2 });
+    assert.ok(controller.sample(DT).stickY > 0.3, 'はっけよい中の新規入力はのこったへ引き継がれること');
+  } finally {
+    env.cleanup();
+  }
+
+  // MatchEngine 側も次の番へ移る際に力士の leanForward / aimAngle が自然体へリセットされること
+  const engine = new MatchEngine(GAME_PARAMS, 1234);
+  engine.startMatch(1234);
+  let sawRound2 = false;
+  for (let i = 0; i < 1500; i++) {
+    const s = engine.getSnapshot();
+    const p1 = createEmptyInput();
+    if (s.phase === MATCH_PHASE.FIGHTING) {
+      p1.stickX = 0.8;
+      p1.stickY = 1.0;
+      p1.pushHeld = (i % 40) < 3;
+    }
+    const evs = engine.step(DT, [p1, createEmptyInput()]);
+    if (evs.some((e) => e.type === EVENT_TYPE.ROUND_START && e.round === 2)) {
+      sawRound2 = true;
+      const f0 = engine.getSnapshot().fighters[0];
+      assert.equal(f0.stickX, 0);
+      assert.equal(f0.stickY, 0);
+      assert.equal(f0.leanForward, 0);
+      assert.equal(f0.aimAngle, 0);
+      break;
+    }
+  }
+  assert.equal(sawRound2, true, '2番目への切り替わりを検証できたこと');
+});
+
 

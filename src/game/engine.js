@@ -276,6 +276,11 @@ export class MatchEngine {
     f.balance = this.params.balance.max;
     f.stamina = this.params.stamina.max;
     f.timeSinceLastHit = 99;
+    f.stickX = 0;
+    f.stickY = 0;
+    f.leanForward = 0;
+    f.aimAngle = 0;
+    f.prevPushHeld = false;
     f.pushHoldBuffered = false;
     f.pushBufferElapsed = 0;
     f.attackAngle = 0;

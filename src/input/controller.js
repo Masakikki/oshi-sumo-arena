@@ -1,5 +1,5 @@
 import { GAME_PARAMS } from '../config/params.js';
-import { createEmptyInput } from '../game/constants.js';
+import { EVENT_TYPE, MATCH_PHASE, createEmptyInput } from '../game/constants.js';
 
 function clamp(v, min, max) {
   return Math.max(min, Math.min(max, v));
@@ -24,12 +24,20 @@ export class PlayerInputController {
 
     // タッチ／マウス状態
     this.stickPointerId = null;
+    this.stickPointerType = null;
+    this._stickDownTimeStamp = null;
     this.stickOrigin = { x: 0, y: 0 };
     this.pointerStickX = 0;
     this.pointerStickY = 0;
 
     this.pushPointerId = null;
+    this.pushPointerType = null;
+    this._pushDownTimeStamp = null;
     this.pointerPushHeld = false;
+
+    this.pullPointerId = null;
+    this.pullPointerType = null;
+    this._pullDownTimeStamp = null;
     this.pointerPullHeld = false;
 
     // PCマウス（キャンバス上クリック）状態
@@ -43,6 +51,10 @@ export class PlayerInputController {
     this.keyStickX = 0;
     this.keyStickY = 0;
 
+    // 一本終了・番切り替わり検知用
+    this._lastSyncedPhase = null;
+    this._lastSyncedRound = null;
+
     this.enabled = true;
     this._bindEvents();
   }
@@ -54,22 +66,97 @@ export class PlayerInputController {
     }
   }
 
-  resetState() {
+  /**
+   * スライドパッドのみを確実に終了し、つまみを中央（自然体）へ戻す
+   */
+  resetPad() {
+    const prevPointerId = this.stickPointerId;
     this.stickPointerId = null;
+    this.stickPointerType = null;
+    this._stickDownTimeStamp = null;
     this.pointerStickX = 0;
     this.pointerStickY = 0;
-    this.pushPointerId = null;
-    this.pointerPushHeld = false;
-    this.pointerPullHeld = false;
+    this.padEl?.classList.remove('is-active');
+    this._renderKnob(0, 0);
+    if (prevPointerId !== null) {
+      this._safeReleasePointerCapture(this.padEl, prevPointerId);
+    }
+  }
+
+  /**
+   * 一本終了・番の切り替わり時に入力状態（パッド・タッチボタン・引き予約等）をリセットする
+   */
+  resetRoundState() {
+    this.resetPad();
+    this._endPush();
+    this._endPull();
     this.mousePushHeld = false;
     this.mouseRightHeld = false;
     this.pullQueued = false;
-    this.keys.clear();
     this.keyStickX = 0;
     this.keyStickY = 0;
+    this._syncPushPressedClass();
+    this._syncPullPressedClass();
+  }
+
+  resetPhaseSync() {
+    this._lastSyncedPhase = null;
+    this._lastSyncedRound = null;
+  }
+
+  /**
+   * 試合フェーズ・番数の切り替わりを監視し、一本終了や次の番でパッド状態をリセットする
+   */
+  syncPhase(state) {
+    if (!state) return;
+    const phase = state.phase ?? null;
+    const round = state.roundNumber ?? null;
+
+    if (this._lastSyncedPhase === null && this._lastSyncedRound === null) {
+      this._lastSyncedPhase = phase;
+      this._lastSyncedRound = round;
+      return;
+    }
+
+    const phaseChanged = phase !== this._lastSyncedPhase;
+    const roundChanged = round !== this._lastSyncedRound;
+    this._lastSyncedPhase = phase;
+    this._lastSyncedRound = round;
+
+    if (
+      roundChanged ||
+      (phaseChanged &&
+        (phase === MATCH_PHASE.ROUND_END ||
+          phase === MATCH_PHASE.ROUND_INTRO ||
+          phase === MATCH_PHASE.MATCH_END))
+    ) {
+      this.resetRoundState();
+    }
+  }
+
+  /**
+   * ゲームイベント（一本終了・番開始・試合終了）に応じてパッド状態をリセットする
+   */
+  handleEvents(events) {
+    if (!Array.isArray(events) || events.length === 0) return;
+    const shouldReset = events.some(
+      (ev) =>
+        ev &&
+        (ev.type === EVENT_TYPE.ROUND_END ||
+          ev.type === EVENT_TYPE.ROUND_START ||
+          ev.type === EVENT_TYPE.MATCH_END)
+    );
+    if (shouldReset) {
+      this.resetRoundState();
+    }
+  }
+
+  resetState() {
+    this.resetRoundState();
+    this.keys.clear();
     this._renderKnob(0, 0);
-    this.pushBtnEl?.classList.remove('is-pressed');
-    this.pullBtnEl?.classList.remove('is-pressed');
+    this._syncPushPressedClass();
+    this._syncPullPressedClass();
   }
 
   /**
@@ -151,6 +238,54 @@ export class PlayerInputController {
     if (!target || typeof target !== 'object') return false;
     const tag = target.tagName;
     return tag === 'INPUT' || tag === 'TEXTAREA' || Boolean(target.isContentEditable);
+  }
+
+  _safeReleasePointerCapture(el, pointerId) {
+    if (!el || pointerId === null || pointerId === undefined) return;
+    try {
+      if (typeof el.hasPointerCapture === 'function') {
+        if (el.hasPointerCapture(pointerId)) {
+          el.releasePointerCapture?.(pointerId);
+        }
+      } else if (typeof el.releasePointerCapture === 'function') {
+        el.releasePointerCapture(pointerId);
+      }
+    } catch {
+      // 既に解放済み・非対応環境は無視
+    }
+  }
+
+  _refreshStickOrigin() {
+    if (!this.padEl) return;
+    const rect = this.padEl.getBoundingClientRect();
+    this.stickOrigin = {
+      x: rect.left + rect.width / 2,
+      y: rect.top + rect.height / 2,
+    };
+  }
+
+  _endPush() {
+    const prevPointerId = this.pushPointerId;
+    this.pushPointerId = null;
+    this.pushPointerType = null;
+    this._pushDownTimeStamp = null;
+    this.pointerPushHeld = false;
+    this._syncPushPressedClass();
+    if (prevPointerId !== null) {
+      this._safeReleasePointerCapture(this.pushBtnEl, prevPointerId);
+    }
+  }
+
+  _endPull() {
+    const prevPointerId = this.pullPointerId;
+    this.pullPointerId = null;
+    this.pullPointerType = null;
+    this._pullDownTimeStamp = null;
+    this.pointerPullHeld = false;
+    this._syncPullPressedClass();
+    if (prevPointerId !== null) {
+      this._safeReleasePointerCapture(this.pullBtnEl, prevPointerId);
+    }
   }
 
   _handleMouseRightPress() {
@@ -249,6 +384,8 @@ export class PlayerInputController {
 
     // --- スライドパッド（タッチ＋マウス左ドラッグ）---
     if (this.padEl) {
+      let lastStickMoveEvent = null;
+
       this.padEl.addEventListener('pointerdown', (e) => {
         if (!this.enabled) return;
         if (e.pointerType === 'mouse' && e.button !== 0) {
@@ -262,25 +399,37 @@ export class PlayerInputController {
         }
         e.preventDefault();
         this.onUnlockAudio?.();
-        if (this.stickPointerId !== null) return;
+        // マルチタッチ時：すでに別の指（pointerId）がパッド操作中なら上書きせず無視
+        if (this.stickPointerId !== null && this.stickPointerId !== e.pointerId) return;
         this.stickPointerId = e.pointerId;
+        this.stickPointerType = e.pointerType || '';
+        this._stickDownTimeStamp = typeof e.timeStamp === 'number' ? e.timeStamp : null;
         try {
-          this.padEl.setPointerCapture(e.pointerId);
+          this.padEl.setPointerCapture?.(e.pointerId);
         } catch {
-          // キャプチャ不可環境は無視
+          // キャプチャ不可環境でも window リスナーで追従・終了を担保
         }
-        const rect = this.padEl.getBoundingClientRect();
-        this.stickOrigin = {
-          x: rect.left + rect.width / 2,
-          y: rect.top + rect.height / 2,
-        };
+        this._refreshStickOrigin();
         this.padEl.classList.add('is-active');
         this._updateStickFromPoint(e.clientX, e.clientY);
       });
 
-      this.padEl.addEventListener('pointermove', (e) => {
-        if (e.pointerId !== this.stickPointerId) return;
-        e.preventDefault();
+      const moveStick = (e) => {
+        if (this.stickPointerId === null || e.pointerId !== this.stickPointerId) return;
+        if (e === lastStickMoveEvent) return;
+        lastStickMoveEvent = e;
+        if (!this.enabled) {
+          this.resetPad();
+          return;
+        }
+        // マウス左ドラッグ中に画面外で離して戻ってきた場合の取りこぼし対策
+        if (e.pointerType === 'mouse' && typeof e.buttons === 'number' && (e.buttons & 1) === 0) {
+          this.resetPad();
+          return;
+        }
+        if (typeof e.preventDefault === 'function' && e.cancelable !== false) {
+          e.preventDefault();
+        }
         this._updateStickFromPoint(e.clientX, e.clientY);
         // マウスでスライドパッドをドラッグしながら右クリックで引き技を出せるようにする
         if (e.pointerType === 'mouse' && typeof e.buttons === 'number') {
@@ -290,20 +439,31 @@ export class PlayerInputController {
             this._handleMouseRightRelease();
           }
         }
-      });
+      };
 
       const endStick = (e) => {
-        if (e.pointerId !== this.stickPointerId) return;
-        e.preventDefault();
-        this.stickPointerId = null;
-        this.pointerStickX = 0;
-        this.pointerStickY = 0;
-        this.padEl.classList.remove('is-active');
-        this._renderKnob(0, 0);
+        if (this.stickPointerId === null || e.pointerId !== this.stickPointerId) return;
+        if (typeof e.preventDefault === 'function' && e.cancelable !== false) {
+          e.preventDefault();
+        }
+        this.resetPad();
       };
+
+      const onPadLostPointerCapture = (e) => {
+        if (this.stickPointerId === null) return;
+        if (e.pointerId !== undefined && e.pointerId !== this.stickPointerId) return;
+        this.resetPad();
+      };
+
+      this.padEl.addEventListener('pointermove', moveStick);
       this.padEl.addEventListener('pointerup', endStick);
       this.padEl.addEventListener('pointercancel', endStick);
-      this.padEl.addEventListener('lostpointercapture', endStick);
+      this.padEl.addEventListener('lostpointercapture', onPadLostPointerCapture);
+
+      // キャプチャ失敗・パッド外／画面外での離脱でも確実に追従・終了する
+      window.addEventListener('pointermove', moveStick);
+      window.addEventListener('pointerup', endStick);
+      window.addEventListener('pointercancel', endStick);
     }
 
     // --- 「押す」ボタン（タップ／マウス左クリックで通常押し・長押しで溜め押し）---
@@ -320,10 +480,12 @@ export class PlayerInputController {
         }
         e.preventDefault();
         this.onUnlockAudio?.();
-        if (this.pushPointerId !== null) return;
+        if (this.pushPointerId !== null && this.pushPointerId !== e.pointerId) return;
         this.pushPointerId = e.pointerId;
+        this.pushPointerType = e.pointerType || '';
+        this._pushDownTimeStamp = typeof e.timeStamp === 'number' ? e.timeStamp : null;
         try {
-          this.pushBtnEl.setPointerCapture(e.pointerId);
+          this.pushBtnEl.setPointerCapture?.(e.pointerId);
         } catch {
           // 一部ブラウザでキャプチャ不可の場合は無視
         }
@@ -332,15 +494,24 @@ export class PlayerInputController {
       });
 
       const endPush = (e) => {
-        if (e.pointerId !== this.pushPointerId) return;
-        e.preventDefault();
-        this.pushPointerId = null;
-        this.pointerPushHeld = false;
-        this._syncPushPressedClass();
+        if (this.pushPointerId === null || e.pointerId !== this.pushPointerId) return;
+        if (typeof e.preventDefault === 'function' && e.cancelable !== false) {
+          e.preventDefault();
+        }
+        this._endPush();
       };
+
+      const onPushLostPointerCapture = (e) => {
+        if (this.pushPointerId === null) return;
+        if (e.pointerId !== undefined && e.pointerId !== this.pushPointerId) return;
+        this._endPush();
+      };
+
       this.pushBtnEl.addEventListener('pointerup', endPush);
       this.pushBtnEl.addEventListener('pointercancel', endPush);
-      this.pushBtnEl.addEventListener('lostpointercapture', endPush);
+      this.pushBtnEl.addEventListener('lostpointercapture', onPushLostPointerCapture);
+      window.addEventListener('pointerup', endPush);
+      window.addEventListener('pointercancel', endPush);
     }
 
     // --- 「引く」ボタン（カウンター）---
@@ -350,18 +521,92 @@ export class PlayerInputController {
         if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 2) return;
         e.preventDefault();
         this.onUnlockAudio?.();
+        if (this.pullPointerId !== null && this.pullPointerId !== e.pointerId) return;
+        this.pullPointerId = e.pointerId;
+        this.pullPointerType = e.pointerType || '';
+        this._pullDownTimeStamp = typeof e.timeStamp === 'number' ? e.timeStamp : null;
+        try {
+          this.pullBtnEl.setPointerCapture?.(e.pointerId);
+        } catch {
+          // 一部ブラウザでキャプチャ不可の場合は無視
+        }
         this.pullQueued = true;
         this.pointerPullHeld = true;
         this._syncPullPressedClass();
       });
 
-      const endPull = () => {
-        this.pointerPullHeld = false;
-        this._syncPullPressedClass();
+      const endPull = (e) => {
+        if (this.pullPointerId === null || e.pointerId !== this.pullPointerId) return;
+        this._endPull();
       };
+
+      const onPullLostPointerCapture = (e) => {
+        if (this.pullPointerId === null) return;
+        if (e.pointerId !== undefined && e.pointerId !== this.pullPointerId) return;
+        this._endPull();
+      };
+
       this.pullBtnEl.addEventListener('pointerup', endPull);
       this.pullBtnEl.addEventListener('pointercancel', endPull);
+      this.pullBtnEl.addEventListener('lostpointercapture', onPullLostPointerCapture);
+      window.addEventListener('pointerup', endPull);
+      window.addEventListener('pointercancel', endPull);
     }
+
+    // --- モバイルブラウザ向けフェイルセーフ ---
+    // iOS Safari / Android Chrome 等で pointerup / pointercancel が取りこぼされても、
+    // 画面上の接触指が0本になった時点でタッチ由来の操作を必ず解放する。
+    const releaseStaleTouchesIfEmpty = (e) => {
+      if (!e.touches || e.touches.length > 0) return;
+      if (this.stickPointerId !== null && this.stickPointerType === 'touch') {
+        this.resetPad();
+      }
+      if (this.pushPointerId !== null && this.pushPointerType === 'touch') {
+        this._endPush();
+      }
+      if (this.pullPointerId !== null && this.pullPointerType === 'touch') {
+        this._endPull();
+      }
+    };
+    window.addEventListener('touchend', releaseStaleTouchesIfEmpty, { passive: true });
+    window.addEventListener('touchcancel', releaseStaleTouchesIfEmpty, { passive: true });
+
+    // OSジェスチャ等で touchend すら取りこぼされ、次に1本指で触れ直した場合の復旧
+    window.addEventListener(
+      'touchstart',
+      (e) => {
+        if (!e.touches || e.touches.length !== 1) return;
+        const ts = typeof e.timeStamp === 'number' ? e.timeStamp : null;
+        if (
+          this.stickPointerId !== null &&
+          this.stickPointerType === 'touch' &&
+          ts !== null &&
+          this._stickDownTimeStamp !== null &&
+          ts - this._stickDownTimeStamp > 50
+        ) {
+          this.resetPad();
+        }
+        if (
+          this.pushPointerId !== null &&
+          this.pushPointerType === 'touch' &&
+          ts !== null &&
+          this._pushDownTimeStamp !== null &&
+          ts - this._pushDownTimeStamp > 50
+        ) {
+          this._endPush();
+        }
+        if (
+          this.pullPointerId !== null &&
+          this.pullPointerType === 'touch' &&
+          ts !== null &&
+          this._pullDownTimeStamp !== null &&
+          ts - this._pullDownTimeStamp > 50
+        ) {
+          this._endPull();
+        }
+      },
+      { passive: true }
+    );
 
     // --- キーボード操作 ---
     window.addEventListener('keydown', (e) => {
@@ -400,8 +645,22 @@ export class PlayerInputController {
       this._syncPullPressedClass();
     });
 
+    window.addEventListener('resize', () => {
+      if (this.stickPointerId !== null) {
+        this._refreshStickOrigin();
+      }
+    });
+
     window.addEventListener('blur', () => {
       this.resetState();
+    });
+    window.addEventListener('pagehide', () => {
+      this.resetState();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        this.resetState();
+      }
     });
   }
 
