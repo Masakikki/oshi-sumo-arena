@@ -353,6 +353,19 @@ function bootstrap() {
           }
           break;
 
+        case TRANSPORT_STATE.RECONNECTING_ROOM:
+          showOnlineView('waiting');
+          stopMatchmakingElapsed();
+          els.onlineWaitingSpinner?.classList.remove('is-hidden');
+          els.onlineWaitingTitle.textContent = '再接続中…';
+          els.onlineWaitingSub.textContent = detail.roomCode
+            ? `ルーム ${detail.roomCode} を復旧しています…`
+            : 'シグナリングサーバーへ再接続しています…';
+          els.onlineRoomCodeBox.classList.add('is-hidden');
+          renderWaitingOpponentTitle('');
+          els.onlineCancelBtn.textContent = '部屋を閉じる';
+          break;
+
         case TRANSPORT_STATE.JOINING_ROOM:
           showOnlineView('waiting');
           stopMatchmakingElapsed();
@@ -387,7 +400,7 @@ function bootstrap() {
       }
     });
 
-    transport.onError(({ code, message }) => {
+    transport.onError(({ code, message, reconnecting }) => {
       if (activeTransport !== transport) return;
       clearPreMatchIntro();
       stopMatchmakingElapsed();
@@ -404,9 +417,14 @@ function bootstrap() {
         setJoinError(message || '入室できませんでした。');
         els.onlineRoomInput?.focus();
       } else {
-        els.onlineDisconnectTitle.textContent = '接続できませんでした';
+        els.onlineDisconnectTitle.textContent = reconnecting
+          ? '再接続できませんでした'
+          : '接続できませんでした';
         els.onlineDisconnectReason.textContent =
-          message || '通信エラーが発生しました。時間をおいて再度お試しください。';
+          message ||
+          (reconnecting
+            ? '部屋の復旧に失敗しました。再度部屋を作成してください。'
+            : '通信エラーが発生しました。時間をおいて再度お試しください。');
         showOnlineView('disconnected');
       }
     });
@@ -785,7 +803,37 @@ function bootstrap() {
   );
 
   window.addEventListener('resize', () => renderer.resize());
-  const closeTransportOnUnload = () => {
+
+  const isHostWaitingRoomActive = () =>
+    onlineFlowContext === 'host' && Boolean(activeTransport?.isHostWaitingRoom?.());
+
+  const handleReturnToForeground = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    if (onlineFlowContext === 'host' && activeTransport) {
+      activeTransport.handleVisibilityVisible();
+    }
+  };
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      handleReturnToForeground();
+    }
+  });
+  window.addEventListener('pageshow', (event) => {
+    if (event?.persisted) {
+      handleReturnToForeground();
+    }
+  });
+  window.addEventListener('online', handleReturnToForeground);
+
+  const closeTransportOnUnload = (event) => {
+    if (isHostWaitingRoomActive()) {
+      // ホストの相手待ち中はアプリ切替時の pagehide 等で部屋を破棄せず、復帰時の再接続に備える
+      return;
+    }
+    if (event?.type === 'pagehide' && event?.persisted) {
+      return;
+    }
     clearPreMatchIntro();
     stopMatchmakingElapsed();
     if (activeMatchmakingClient) {

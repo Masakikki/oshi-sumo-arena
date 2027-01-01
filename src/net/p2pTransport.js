@@ -1,5 +1,6 @@
 import {
   ONLINE_CONFIG,
+  generateHostToken,
   generateRoomCode,
   isValidRoomCode,
   normalizeRoomCode,
@@ -10,12 +11,23 @@ export const TRANSPORT_STATE = Object.freeze({
   IDLE: 'idle',
   CREATING_ROOM: 'creating_room',
   WAITING_PEER: 'waiting_peer',
+  RECONNECTING_ROOM: 'reconnecting_room',
   JOINING_ROOM: 'joining_room',
   CONNECTING_P2P: 'connecting_p2p',
   CONNECTED: 'connected',
   DISCONNECTED: 'disconnected',
   ERROR: 'error',
 });
+
+const NON_RETRYABLE_RECONNECT_ERRORS = new Set([
+  'ROOM_ALREADY_EXISTS',
+  'INVALID_ROOM_CODE',
+  'INVALID_ROLE',
+  'ROOM_FULL',
+  'NO_WEBSOCKET',
+  'SIGNALING_CONNECT_FAILED',
+  'SESSION_REPLACED',
+]);
 
 /**
  * WebRTC DataChannel による 1対1 P2P トランスポート
@@ -30,10 +42,16 @@ export class P2PTransport {
     this.RTCPeerConnectionCtor =
       options.RTCPeerConnectionCtor ||
       (typeof RTCPeerConnection !== 'undefined' ? RTCPeerConnection : null);
+    this.isPageVisible =
+      typeof options.isPageVisible === 'function'
+        ? options.isPageVisible
+        : () => (typeof document === 'undefined' ? true : document.visibilityState !== 'hidden');
 
     this.state = TRANSPORT_STATE.IDLE;
     this.role = null; // 'host' | 'guest'
     this.roomCode = '';
+    this.hostToken = '';
+    this.allowWaitingReconnect = false;
 
     this.signaling = null;
     this.pc = null;
@@ -43,9 +61,12 @@ export class P2PTransport {
     this.pendingMessages = [];
     this._signalChain = Promise.resolve();
     this.createRetryCount = 0;
+    this.reconnectAttempt = 0;
+    this._livenessCheckInFlight = false;
 
     this.connectTimer = null;
     this.joinRetryTimer = null;
+    this.reconnectRetryTimer = null;
     this.disconnectGraceTimer = null;
     this.heartbeatTimer = null;
     this.lastPeerActivityMs = 0;
@@ -89,9 +110,46 @@ export class P2PTransport {
   }
 
   /**
+   * ホストがルームコード画面で相手待ち（または自動再接続中）かどうかを返す
+   */
+  isHostWaitingRoom() {
+    return (
+      !this.closedBySelf &&
+      this.role === 'host' &&
+      this.allowWaitingReconnect &&
+      (this.state === TRANSPORT_STATE.WAITING_PEER ||
+        this.state === TRANSPORT_STATE.RECONNECTING_ROOM)
+    );
+  }
+
+  /**
+   * 画面がフォアグラウンド（visible）へ戻った時に呼び出す
+   * - ホスト相手待ち中に切断されていれば同じルームコードで自動再接続を試みる
+   * - 見た目上 OPEN でも半開き（ゾンビ接続）になっていれば ping/pong で検知して再接続する
+   */
+  handleVisibilityVisible() {
+    if (!this.isHostWaitingRoom() || !this.roomCode) return;
+
+    if (this.state === TRANSPORT_STATE.RECONNECTING_ROOM) {
+      if (this.signaling?.isConnectingOrOpen()) return;
+      this._clearReconnectRetryTimer();
+      this._attemptHostReconnect();
+      return;
+    }
+
+    if (this.state === TRANSPORT_STATE.WAITING_PEER) {
+      if (!this.signaling || !this.signaling.isOpen()) {
+        this._beginHostWaitingReconnect();
+        return;
+      }
+      this._probeHostSignalingLiveness();
+    }
+  }
+
+  /**
    * ホストとしてルームを作成し、相手の入室を待つ
    * @param {string|null} [explicitCode]
-   * @param {{ peerJoinTimeoutMs?: number }} [options]
+   * @param {{ peerJoinTimeoutMs?: number, allowWaitingReconnect?: boolean }} [options]
    */
   createRoom(explicitCode = null, options = {}) {
     if (!this.RTCPeerConnectionCtor) {
@@ -99,11 +157,18 @@ export class P2PTransport {
       return;
     }
 
-    this._cleanup(false);
+    this._cleanup(false, { closeRoom: this.role === 'host' });
     this.closedBySelf = false;
     this.disconnectNotified = false;
     this.role = 'host';
     this.createRetryCount = 0;
+    this.reconnectAttempt = 0;
+    const peerJoinTimeoutMs = Number(options.peerJoinTimeoutMs) || 0;
+    this.allowWaitingReconnect =
+      options.allowWaitingReconnect !== undefined
+        ? Boolean(options.allowWaitingReconnect)
+        : peerJoinTimeoutMs === 0;
+    this.hostToken = this.allowWaitingReconnect ? generateHostToken() : '';
 
     const code = explicitCode ? normalizeRoomCode(explicitCode) : generateRoomCode(this.config);
     this._connectSignalingAsHost(code, Boolean(explicitCode), options);
@@ -126,10 +191,12 @@ export class P2PTransport {
       return;
     }
 
-    this._cleanup(false);
+    this._cleanup(false, { closeRoom: this.role === 'host' });
     this.closedBySelf = false;
     this.disconnectNotified = false;
     this.role = 'guest';
+    this.allowWaitingReconnect = false;
+    this.hostToken = '';
     this.roomCode = code;
     this._setState(TRANSPORT_STATE.JOINING_ROOM, { roomCode: code });
     this._startConnectTimeout('接続がタイムアウトしました。ルームコードや通信環境を確認してください。');
@@ -238,6 +305,7 @@ export class P2PTransport {
    * 明示的に切断する（notifyPeer = true なら相手へ leave を送信）
    */
   close(notifyPeer = true) {
+    const shouldCloseRoom = this.role === 'host';
     this.closedBySelf = true;
     const dcToFlush = notifyPeer && this.dc && this.dc.readyState === 'open' ? this.dc : null;
     const pcToFlush = dcToFlush ? this.pc : null;
@@ -268,7 +336,9 @@ export class P2PTransport {
       if (typeof timer.unref === 'function') timer.unref();
     }
 
-    this._cleanup(false);
+    this._cleanup(false, { closeRoom: shouldCloseRoom });
+    this.allowWaitingReconnect = false;
+    this.hostToken = '';
     this._setState(TRANSPORT_STATE.IDLE, { roomCode: '' });
   }
 
@@ -280,10 +350,36 @@ export class P2PTransport {
       'シグナリングサーバーへの接続がタイムアウトしました。通信環境を確認してください。'
     );
 
-    this.signaling = this._createSignalingClient({
-      onRoomCreated: (createdCode) => {
+    const client = this._createHostSignalingClient({
+      isExplicit,
+      peerJoinTimeoutMs,
+      options,
+    });
+    this.signaling = client;
+    client.connect({ roomCode, role: 'host', hostToken: this.hostToken });
+  }
+
+  _createHostSignalingClient({
+    isExplicit = true,
+    peerJoinTimeoutMs = 0,
+    options = {},
+    onReconnectSuccess = null,
+    onReconnectFailure = null,
+  } = {}) {
+    const client = this._createSignalingClient({
+      onRoomCreated: (createdCode, meta = {}) => {
+        if (this.signaling !== client) return;
+        const wasReconnecting = this.state === TRANSPORT_STATE.RECONNECTING_ROOM;
         this.roomCode = createdCode;
-        this._setState(TRANSPORT_STATE.WAITING_PEER, { roomCode: createdCode });
+        this.reconnectAttempt = 0;
+        this._clearReconnectRetryTimer();
+        if (wasReconnecting && onReconnectSuccess) {
+          onReconnectSuccess();
+        }
+        this._setState(TRANSPORT_STATE.WAITING_PEER, {
+          roomCode: createdCode,
+          reconnected: Boolean(wasReconnecting || meta.reconnected),
+        });
         if (peerJoinTimeoutMs > 0) {
           this._startConnectTimeout(
             '対戦相手との接続がタイムアウトしました。もう一度お試しください。',
@@ -294,14 +390,18 @@ export class P2PTransport {
         }
       },
       onPeerJoined: async () => {
+        if (this.signaling !== client) return;
+        this._clearReconnectRetryTimer();
         this._setState(TRANSPORT_STATE.CONNECTING_P2P, { roomCode: this.roomCode });
         this._startConnectTimeout('相手とのP2P接続がタイムアウトしました。再度お試しください。');
         await this._startHostWebRtcOffer();
       },
       onSignal: (signal) => {
+        if (this.signaling !== client) return;
         this._enqueueRemoteSignal(signal);
       },
       onPeerLeft: () => {
+        if (this.signaling !== client) return;
         if (this.state === TRANSPORT_STATE.CONNECTING_P2P && !this.remoteDescriptionSet) {
           // SDP 交換前にゲストが抜けた場合は部屋を待機状態に戻す（ランダムマッチ時はエラー終了）
           this._teardownPeerConnection();
@@ -315,10 +415,32 @@ export class P2PTransport {
         }
       },
       onError: ({ code, message }) => {
-        if (this.state === TRANSPORT_STATE.CONNECTED) return;
-        if (code === 'ROOM_ALREADY_EXISTS' && !isExplicit && this.createRetryCount < 3) {
+        if (this.signaling !== client || this.state === TRANSPORT_STATE.CONNECTED) return;
+
+        if (this.state === TRANSPORT_STATE.RECONNECTING_ROOM && onReconnectFailure) {
+          const retryable = !NON_RETRYABLE_RECONNECT_ERRORS.has(code);
+          onReconnectFailure(code, message, retryable);
+          return;
+        }
+
+        if (
+          this.state === TRANSPORT_STATE.WAITING_PEER &&
+          this.allowWaitingReconnect &&
+          !NON_RETRYABLE_RECONNECT_ERRORS.has(code)
+        ) {
+          this._beginHostWaitingReconnect();
+          return;
+        }
+
+        if (
+          this.state === TRANSPORT_STATE.CREATING_ROOM &&
+          code === 'ROOM_ALREADY_EXISTS' &&
+          !isExplicit &&
+          this.createRetryCount < 3
+        ) {
           this.createRetryCount += 1;
-          this.signaling?.close();
+          this.signaling = null;
+          client.close();
           this._connectSignalingAsHost(generateRoomCode(this.config), false, options);
           return;
         }
@@ -326,19 +448,210 @@ export class P2PTransport {
         this._cleanup(false);
       },
       onClose: ({ hadServerError }) => {
+        if (this.signaling !== client || this.closedBySelf) return;
+
+        if (this.state === TRANSPORT_STATE.RECONNECTING_ROOM && onReconnectFailure) {
+          if (!hadServerError) {
+            onReconnectFailure(
+              'SIGNALING_CLOSED',
+              'シグナリングサーバーとの接続が切れました。',
+              true
+            );
+          }
+          return;
+        }
+
+        if (
+          this.state === TRANSPORT_STATE.WAITING_PEER &&
+          this.allowWaitingReconnect &&
+          !hadServerError
+        ) {
+          this._beginHostWaitingReconnect();
+          return;
+        }
+
         if (
           this.state !== TRANSPORT_STATE.CONNECTED &&
           !this.remoteDescriptionSet &&
-          !hadServerError &&
-          !this.closedBySelf
+          !hadServerError
         ) {
           this._emitError('SIGNALING_CLOSED', 'シグナリングサーバーとの接続が切れました。');
           this._cleanup(false);
         }
       },
     });
+    return client;
+  }
 
-    this.signaling.connect({ roomCode, role: 'host' });
+  async _probeHostSignalingLiveness() {
+    if (this._livenessCheckInFlight) return;
+    const client = this.signaling;
+    if (!client || this.state !== TRANSPORT_STATE.WAITING_PEER || this.closedBySelf) return;
+
+    this._livenessCheckInFlight = true;
+    let alive = false;
+    try {
+      alive = await client.checkAlive(this.config.signalingPingTimeoutMs || 3500);
+    } finally {
+      this._livenessCheckInFlight = false;
+    }
+
+    if (
+      this.closedBySelf ||
+      this.signaling !== client ||
+      this.state !== TRANSPORT_STATE.WAITING_PEER
+    ) {
+      return;
+    }
+
+    if (!alive) {
+      this.signaling = null;
+      client.close({ closeRoom: false });
+      this._beginHostWaitingReconnect();
+    }
+  }
+
+  _beginHostWaitingReconnect() {
+    if (
+      this.closedBySelf ||
+      !this.allowWaitingReconnect ||
+      this.role !== 'host' ||
+      !this.roomCode
+    ) {
+      return;
+    }
+
+    this._clearConnectTimeout();
+    this._clearReconnectRetryTimer();
+    if (this.signaling) {
+      const old = this.signaling;
+      this.signaling = null;
+      old.close({ closeRoom: false });
+    }
+
+    this.reconnectAttempt = 0;
+    const visible = this.isPageVisible();
+    this._setState(TRANSPORT_STATE.RECONNECTING_ROOM, {
+      roomCode: this.roomCode,
+      attempt: 0,
+      waitingForVisible: !visible,
+    });
+
+    if (visible) {
+      this._attemptHostReconnect();
+    }
+  }
+
+  _attemptHostReconnect() {
+    if (
+      this.closedBySelf ||
+      this.role !== 'host' ||
+      !this.allowWaitingReconnect ||
+      !this.roomCode ||
+      this.state !== TRANSPORT_STATE.RECONNECTING_ROOM
+    ) {
+      return;
+    }
+
+    if (!this.isPageVisible()) {
+      this._clearConnectTimeout();
+      this._clearReconnectRetryTimer();
+      return;
+    }
+
+    const maxAttempts = Math.max(1, Number(this.config.hostReconnectMaxAttempts) || 3);
+    const retryDelayMs = Math.max(20, Number(this.config.hostReconnectRetryDelayMs) || 1000);
+    const attemptTimeoutMs = Math.min(Number(this.config.connectTimeoutMs) || 20000, 10000);
+
+    this.reconnectAttempt += 1;
+    const attempt = this.reconnectAttempt;
+    this._setState(TRANSPORT_STATE.RECONNECTING_ROOM, {
+      roomCode: this.roomCode,
+      attempt,
+      maxAttempts,
+      waitingForVisible: false,
+    });
+
+    if (this.signaling) {
+      const old = this.signaling;
+      this.signaling = null;
+      old.close({ closeRoom: false });
+    }
+
+    let attemptSettled = false;
+
+    const handleAttemptFailure = (code, message, retryable) => {
+      if (attemptSettled || this.closedBySelf) return;
+      if (this.state !== TRANSPORT_STATE.RECONNECTING_ROOM) return;
+      attemptSettled = true;
+      this._clearConnectTimeout();
+
+      if (this.signaling === client) {
+        this.signaling = null;
+      }
+      client.close({ closeRoom: false });
+
+      if (retryable && !this.isPageVisible()) {
+        // 試行中に再び画面が非表示になった場合は次回 visible でリトライし直す
+        this.reconnectAttempt = 0;
+        this._setState(TRANSPORT_STATE.RECONNECTING_ROOM, {
+          roomCode: this.roomCode,
+          attempt: 0,
+          waitingForVisible: true,
+        });
+        return;
+      }
+
+      if (retryable && attempt < maxAttempts) {
+        this._clearReconnectRetryTimer();
+        this.reconnectRetryTimer = setTimeout(() => {
+          this.reconnectRetryTimer = null;
+          this._attemptHostReconnect();
+        }, retryDelayMs);
+        if (typeof this.reconnectRetryTimer.unref === 'function') {
+          this.reconnectRetryTimer.unref();
+        }
+        return;
+      }
+
+      const finalMessage =
+        code === 'CONNECT_TIMEOUT'
+          ? '再接続がタイムアウトしました。通信環境を確認して再度部屋を作成してください。'
+          : code === 'ROOM_ALREADY_EXISTS'
+            ? '同じルームコードが別の接続で使用されているため復旧できませんでした。再度部屋を作成してください。'
+            : message || 'サーバーへ再接続できませんでした。通信環境を確認して再度部屋を作成してください。';
+
+      this._emitError(code, finalMessage, { reconnecting: true });
+      this._cleanup(false);
+    };
+
+    const client = this._createHostSignalingClient({
+      isExplicit: true,
+      peerJoinTimeoutMs: 0,
+      onReconnectSuccess: () => {
+        attemptSettled = true;
+      },
+      onReconnectFailure: handleAttemptFailure,
+    });
+
+    this.signaling = client;
+    this._clearConnectTimeout();
+    this.connectTimer = setTimeout(() => {
+      if (
+        this.signaling === client &&
+        this.state === TRANSPORT_STATE.RECONNECTING_ROOM &&
+        !this.closedBySelf
+      ) {
+        handleAttemptFailure('CONNECT_TIMEOUT', '再接続がタイムアウトしました。', true);
+      }
+    }, attemptTimeoutMs);
+    if (typeof this.connectTimer.unref === 'function') this.connectTimer.unref();
+
+    client.connect({
+      roomCode: this.roomCode,
+      role: 'host',
+      hostToken: this.hostToken,
+    });
   }
 
   _createSignalingClient(callbacks) {
@@ -500,12 +813,14 @@ export class P2PTransport {
     const handleOpen = () => {
       if (opened || this.dc !== dc || this.closedBySelf) return;
       opened = true;
+      this.allowWaitingReconnect = false;
       this._clearConnectTimeout();
+      this._clearReconnectRetryTimer();
       this._clearDisconnectGraceTimer();
       this.lastPeerActivityMs = Date.now();
       this._startHeartbeat();
       // P2P 確立後はシグナリング WebSocket を閉じてサーバー負荷を抑える
-      this.signaling?.close();
+      this.signaling?.close({ closeRoom: this.role === 'host' });
       this.signaling = null;
       this._setState(TRANSPORT_STATE.CONNECTED, { roomCode: this.roomCode, role: this.role });
     };
@@ -585,6 +900,13 @@ export class P2PTransport {
     if (this.joinRetryTimer !== null) {
       clearTimeout(this.joinRetryTimer);
       this.joinRetryTimer = null;
+    }
+  }
+
+  _clearReconnectRetryTimer() {
+    if (this.reconnectRetryTimer !== null) {
+      clearTimeout(this.reconnectRetryTimer);
+      this.reconnectRetryTimer = null;
     }
   }
 
@@ -679,15 +1001,17 @@ export class P2PTransport {
     this.pendingIceCandidates = [];
   }
 
-  _cleanup(resetState = false) {
+  _cleanup(resetState = false, { closeRoom = false } = {}) {
     this._clearConnectTimeout();
     this._clearJoinRetryTimer();
+    this._clearReconnectRetryTimer();
     this._clearDisconnectGraceTimer();
     this._stopHeartbeat();
     this.pendingMessages = [];
     if (this.signaling) {
-      this.signaling.close();
+      const client = this.signaling;
       this.signaling = null;
+      client.close({ closeRoom });
     }
     this._teardownPeerConnection();
     if (resetState) {
@@ -702,10 +1026,10 @@ export class P2PTransport {
     }
   }
 
-  _emitError(code, message) {
-    this._setState(TRANSPORT_STATE.ERROR, { code, message });
+  _emitError(code, message, extra = {}) {
+    this._setState(TRANSPORT_STATE.ERROR, { code, message, ...extra });
     for (const listener of this.errorListeners) {
-      listener({ code, message });
+      listener({ code, message, ...extra });
     }
   }
 }

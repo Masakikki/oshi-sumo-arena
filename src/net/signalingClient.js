@@ -6,6 +6,7 @@ const CLOSE_CODE_ERRORS = Object.freeze({
   4002: { code: 'ROOM_ALREADY_EXISTS', message: 'このルームコードはすでに使用されています。' },
   4003: { code: 'ROOM_FULL', message: 'このルームはすでに対戦相手が揃っています。' },
   4004: { code: 'ROOM_NOT_FOUND', message: '指定されたルームが見つかりません。コードを確認してください。' },
+  4005: { code: 'SESSION_REPLACED', message: '別の接続がルームを引き継ぎました。' },
 });
 
 /**
@@ -31,9 +32,18 @@ export class SignalingClient {
     this.closedBySelf = false;
     this.keepaliveTimer = null;
     this.lastServerError = null;
+    this.pongWaiters = new Set();
   }
 
-  connect({ roomCode, role }) {
+  isOpen() {
+    return Boolean(this.ws && this.ws.readyState === 1);
+  }
+
+  isConnectingOrOpen() {
+    return Boolean(this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1));
+  }
+
+  connect({ roomCode, role, hostToken = '' }) {
     if (!this.WebSocketCtor) {
       this.callbacks.onError({
         code: 'NO_WEBSOCKET',
@@ -46,7 +56,7 @@ export class SignalingClient {
     this.closedBySelf = false;
     this.lastServerError = null;
 
-    const url = resolveSignalingWsUrl({ roomCode, role }, this.config, this.baseUrl);
+    const url = resolveSignalingWsUrl({ roomCode, role, hostToken }, this.config, this.baseUrl);
     let ws;
     try {
       ws = new this.WebSocketCtor(url);
@@ -69,6 +79,7 @@ export class SignalingClient {
     });
 
     ws.addEventListener('error', () => {
+      this._resolvePongWaiters(false);
       if (this.closedBySelf) return;
       if (!this.lastServerError) {
         this.callbacks.onError({
@@ -80,6 +91,7 @@ export class SignalingClient {
 
     ws.addEventListener('close', (event) => {
       this._stopKeepalive();
+      this._resolvePongWaiters(false);
       const intentional = this.closedBySelf;
       if (this.ws === ws) {
         this.ws = null;
@@ -101,6 +113,42 @@ export class SignalingClient {
     });
   }
 
+  /**
+   * 現在の WebSocket が半開き（ゾンビ状態）でないか ping/pong で確認する
+   */
+  checkAlive(timeoutMs = null) {
+    if (!this.ws || this.ws.readyState !== 1) {
+      return Promise.resolve(false);
+    }
+    const duration =
+      Number(timeoutMs) > 0 ? Number(timeoutMs) : this.config.signalingPingTimeoutMs || 3500;
+
+    return new Promise((resolve) => {
+      const waiter = {
+        resolve: (alive) => {
+          if (!this.pongWaiters.has(waiter)) return;
+          this.pongWaiters.delete(waiter);
+          clearTimeout(waiter.timer);
+          resolve(alive);
+        },
+        timer: null,
+      };
+
+      waiter.timer = setTimeout(() => {
+        waiter.resolve(false);
+      }, duration);
+      if (typeof waiter.timer.unref === 'function') waiter.timer.unref();
+
+      this.pongWaiters.add(waiter);
+
+      try {
+        this.ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+      } catch {
+        waiter.resolve(false);
+      }
+    });
+  }
+
   sendSignal(signal) {
     if (!this.ws || this.ws.readyState !== 1) return false;
     try {
@@ -111,16 +159,33 @@ export class SignalingClient {
     }
   }
 
-  close() {
+  close(options = {}) {
     this.closedBySelf = true;
     this._stopKeepalive();
+    this._resolvePongWaiters(false);
     if (this.ws) {
+      const ws = this.ws;
+      this.ws = null;
+      if (options?.closeRoom && ws.readyState === 1) {
+        try {
+          ws.send(JSON.stringify({ type: 'close_room' }));
+        } catch {
+          // 無視
+        }
+      }
       try {
-        this.ws.close(1000, 'client_closed');
+        ws.close(1000, options?.closeRoom ? 'room_closed' : 'client_closed');
       } catch {
         // 無視
       }
-      this.ws = null;
+    }
+  }
+
+  _resolvePongWaiters(alive) {
+    if (this.pongWaiters.size === 0) return;
+    const waiters = Array.from(this.pongWaiters);
+    for (const waiter of waiters) {
+      waiter.resolve(alive);
     }
   }
 
@@ -136,7 +201,7 @@ export class SignalingClient {
 
     switch (msg.type) {
       case 'room_created':
-        this.callbacks.onRoomCreated(msg.roomCode);
+        this.callbacks.onRoomCreated(msg.roomCode, { reconnected: Boolean(msg.reconnected) });
         break;
       case 'room_joined':
         this.callbacks.onRoomJoined(msg.roomCode);
@@ -160,6 +225,7 @@ export class SignalingClient {
         });
         break;
       case 'pong':
+        this._resolvePongWaiters(true);
         break;
     }
   }

@@ -25,6 +25,9 @@ export const ONLINE_CONFIG = Object.freeze({
   disconnectedGraceMs: 5000,   // 一時的な ICE disconnected からの自然復帰を待つ猶予時間
   heartbeatIntervalMs: 3000,
   heartbeatTimeoutMs: 10000,
+  hostReconnectMaxAttempts: 3, // 部屋待ち中のホスト切断時の自動再接続リトライ回数
+  hostReconnectRetryDelayMs: 1000,
+  signalingPingTimeoutMs: 3500, // 画面復帰時のシグナリング生存確認（ping/pong）タイムアウト
   stateSyncIntervalFrames: 2, // 定常状態は30Hz送信（イベント・フェーズ変化時は即時送信）
   maxRemoteInputQueue: 6,
 
@@ -76,6 +79,28 @@ export function generateRoomCode(config = ONLINE_CONFIG, randomFn = null) {
     result += alphabet[Math.floor(rand() * alphabet.length) % alphabet.length];
   }
   return result;
+}
+
+/**
+ * ホスト再接続時に同一ホストを識別するための一時トークンを生成する
+ */
+export function generateHostToken(randomFn = null) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  let token = 'ht_';
+  if (!randomFn && typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
+    const bytes = new Uint8Array(20);
+    globalThis.crypto.getRandomValues(bytes);
+    for (let i = 0; i < bytes.length; i++) {
+      token += alphabet[bytes[i] % alphabet.length];
+    }
+    return token;
+  }
+
+  const rand = randomFn || Math.random;
+  for (let i = 0; i < 20; i++) {
+    token += alphabet[Math.floor(rand() * alphabet.length) % alphabet.length];
+  }
+  return token;
 }
 
 /**
@@ -170,11 +195,19 @@ function resolveSignalingBaseWsUrl(config = ONLINE_CONFIG, overrideBaseUrl = nul
  * - https:// → wss://、http:// → ws:// へ自動変換
  * - 開発時は URL クエリ ?signaling=ws://localhost:8787 で一時上書き可能
  */
-export function resolveSignalingWsUrl({ roomCode, role }, config = ONLINE_CONFIG, overrideBaseUrl = null) {
+export function resolveSignalingWsUrl(
+  { roomCode, role, hostToken = '' },
+  config = ONLINE_CONFIG,
+  overrideBaseUrl = null
+) {
   const wsBase = resolveSignalingBaseWsUrl(config, overrideBaseUrl);
   const endpoint = wsBase.endsWith('/ws') ? wsBase : `${wsBase}/ws`;
   const normalizedRoom = normalizeRoomCode(roomCode);
-  return `${endpoint}?room=${encodeURIComponent(normalizedRoom)}&role=${encodeURIComponent(role)}`;
+  let url = `${endpoint}?room=${encodeURIComponent(normalizedRoom)}&role=${encodeURIComponent(role)}`;
+  if (hostToken) {
+    url += `&hostToken=${encodeURIComponent(hostToken)}`;
+  }
+  return url;
 }
 
 /**

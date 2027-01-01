@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { GAME_PARAMS } from '../src/config/params.js';
 import {
   ONLINE_CONFIG,
+  generateHostToken,
   generateRoomCode,
   isValidRoomCode,
   normalizeRoomCode,
@@ -575,4 +576,522 @@ test('SignalingClient はエラーフレーム未着のまま close code 4004 �
   assert.equal(errors.length, 1);
   assert.equal(errors[0].code, 'ROOM_NOT_FOUND');
   client.close();
+});
+
+test('generateHostToken と hostToken 付き resolveSignalingWsUrl が正しく動作する', () => {
+  const token = generateHostToken();
+  assert.match(token, /^ht_[A-Za-z0-9]{20}$/);
+
+  const url = resolveSignalingWsUrl(
+    { roomCode: 'ab12cd', role: 'host', hostToken: token },
+    ONLINE_CONFIG,
+    'https://oshi-sumo-signaling.example.workers.dev'
+  );
+  assert.equal(
+    url,
+    `wss://oshi-sumo-signaling.example.workers.dev/ws?room=AB12CD&role=host&hostToken=${token}`
+  );
+});
+
+test('ホスト相手待ち中にバックグラウンドで切断されても、画面復帰時に同じ部屋コードで自動再接続し、不在中に入室したゲストともP2P確立できる', async () => {
+  const roomCore = new SignalingRoomCore({ hostHoldTtlMs: 60_000 });
+  const roomSockets = new Map();
+  const createdWs = [];
+
+  class ReconnectMockWebSocket {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 0;
+      this.listeners = new Map();
+      const parsed = new URL(url);
+      this.roomCode = parsed.searchParams.get('room');
+      this.role = parsed.searchParams.get('role');
+      this.hostToken = parsed.searchParams.get('hostToken') || '';
+      createdWs.push(this);
+
+      let attachment = null;
+      this.serverSocket = {
+        serializeAttachment: (m) => {
+          attachment = m;
+        },
+        deserializeAttachment: () => attachment,
+        send: (data) => {
+          queueMicrotask(() => {
+            if (this.readyState === 1) {
+              this._emit('message', { data });
+            }
+          });
+        },
+        close: (code, reason) => {
+          queueMicrotask(() => {
+            if (this.readyState !== 3) {
+              this.readyState = 3;
+              const list = roomSockets.get(this.roomCode) || [];
+              roomCore.handleClose(this.serverSocket, list);
+              roomSockets.set(
+                this.roomCode,
+                list.filter((s) => s !== this.serverSocket)
+              );
+              this._emit('close', { code, reason, wasClean: true });
+            }
+          });
+        },
+      };
+
+      queueMicrotask(() => {
+        if (this.readyState === 3) return;
+        this.readyState = 1;
+        this._emit('open', {});
+        const list = roomSockets.get(this.roomCode) || [];
+        list.push(this.serverSocket);
+        roomSockets.set(this.roomCode, list);
+        roomCore.handleJoin(this.serverSocket, list, {
+          roomCode: this.roomCode,
+          role: this.role,
+          hostToken: this.hostToken,
+        });
+      });
+    }
+
+    addEventListener(type, cb) {
+      if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+      this.listeners.get(type).add(cb);
+    }
+
+    send(raw) {
+      const list = roomSockets.get(this.roomCode) || [];
+      roomCore.handleMessage(this.serverSocket, list, raw);
+    }
+
+    close(code = 1000, reason = '') {
+      if (this.readyState === 3) return;
+      this.readyState = 3;
+      const list = roomSockets.get(this.roomCode) || [];
+      roomCore.handleClose(this.serverSocket, list);
+      roomSockets.set(
+        this.roomCode,
+        list.filter((s) => s !== this.serverSocket)
+      );
+      this._emit('close', { code, reason, wasClean: true });
+    }
+
+    /** ネットワーク切断・OSバックグラウンド停止をシミュレート */
+    simulateUnexpectedDrop() {
+      if (this.readyState === 3) return;
+      this.readyState = 3;
+      const list = roomSockets.get(this.roomCode) || [];
+      roomCore.handleClose(this.serverSocket, list);
+      roomSockets.set(
+        this.roomCode,
+        list.filter((s) => s !== this.serverSocket)
+      );
+      this._emit('close', { code: 1006, reason: '', wasClean: false });
+    }
+
+    _emit(type, event) {
+      for (const cb of this.listeners.get(type) || []) cb(event);
+    }
+  }
+
+  const pcs = [];
+  class MockDataChannel {
+    constructor(label) {
+      this.label = label;
+      this.readyState = 'connecting';
+      this.peer = null;
+    }
+    send(data) {
+      if (this.readyState !== 'open' || !this.peer) return;
+      queueMicrotask(() => {
+        if (this.peer?.readyState === 'open') this.peer.onmessage?.({ data });
+      });
+    }
+    close() {
+      this.readyState = 'closed';
+    }
+  }
+
+  class MockRTCPeerConnection {
+    constructor() {
+      this.connectionState = 'new';
+      this.iceConnectionState = 'new';
+      this.dc = null;
+      pcs.push(this);
+    }
+    createDataChannel(label) {
+      this.dc = new MockDataChannel(label);
+      return this.dc;
+    }
+    async createOffer() {
+      return { type: 'offer', sdp: 'mock-offer' };
+    }
+    async createAnswer() {
+      return { type: 'answer', sdp: 'mock-answer' };
+    }
+    async setLocalDescription() {
+      queueMicrotask(() => {
+        this.onicecandidate?.({ candidate: { candidate: 'mock-ice', sdpMid: '0' } });
+      });
+    }
+    async setRemoteDescription(desc) {
+      if (desc.type === 'answer') {
+        const hostPc = pcs.find((p) => p.dc);
+        const guestPc = pcs.find((p) => p !== hostPc);
+        const guestDc = new MockDataChannel('oshi-sumo-game');
+        hostPc.dc.peer = guestDc;
+        guestDc.peer = hostPc.dc;
+        guestPc.ondatachannel?.({ channel: guestDc });
+        queueMicrotask(() => {
+          hostPc.dc.readyState = 'open';
+          guestDc.readyState = 'open';
+          hostPc.connectionState = 'connected';
+          guestPc.connectionState = 'connected';
+          hostPc.dc.onopen?.();
+          guestDc.onopen?.();
+        });
+      }
+    }
+    async addIceCandidate() {}
+    close() {
+      this.connectionState = 'closed';
+      this.dc?.close();
+    }
+  }
+
+  let pageVisible = true;
+  const hostStates = [];
+  const hostErrors = [];
+
+  const testConfig = {
+    ...ONLINE_CONFIG,
+    signalingServerUrl: 'wss://mock-signaling.local',
+    heartbeatIntervalMs: 60000,
+    connectTimeoutMs: 5000,
+    hostReconnectMaxAttempts: 3,
+    hostReconnectRetryDelayMs: 30,
+  };
+
+  const hostTp = new P2PTransport({
+    config: testConfig,
+    WebSocketCtor: ReconnectMockWebSocket,
+    RTCPeerConnectionCtor: MockRTCPeerConnection,
+    isPageVisible: () => pageVisible,
+  });
+  const guestTp = new P2PTransport({
+    config: testConfig,
+    WebSocketCtor: ReconnectMockWebSocket,
+    RTCPeerConnectionCtor: MockRTCPeerConnection,
+  });
+
+  hostTp.onStateChange((state, detail) => hostStates.push({ state, roomCode: detail.roomCode }));
+  hostTp.onError((err) => hostErrors.push(err));
+
+  try {
+    // 1. ホストが部屋を作成して待機中になる
+    hostTp.createRoom('LINE01');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(hostTp.state, TRANSPORT_STATE.WAITING_PEER);
+    assert.equal(hostTp.isHostWaitingRoom(), true);
+    const firstHostWs = createdWs[0];
+
+    // 2. LINE 等へアプリ切替（非表示）中に WebSocket が切断される
+    pageVisible = false;
+    firstHostWs.simulateUnexpectedDrop();
+    await new Promise((r) => setTimeout(r, 20));
+
+    // エラーにはならず RECONNECTING_ROOM で待機し、サーバー側は部屋を保持している
+    assert.equal(hostErrors.length, 0);
+    assert.equal(hostTp.state, TRANSPORT_STATE.RECONNECTING_ROOM);
+    assert.equal(hostTp.roomCode, 'LINE01');
+    assert.equal(hostTp.isHostWaitingRoom(), true);
+    assert.equal(createdWs.length, 1, 'バックグラウンド中は無駄な再接続を発火しないこと');
+    assert.equal(roomCore.getHeldRoom()?.roomCode, 'LINE01');
+
+    // 3. 画面へ戻る（visible）-> 同じルームコードで自動再接続し WAITING_PEER へ復旧する
+    pageVisible = true;
+    hostTp.handleVisibilityVisible();
+    await new Promise((r) => setTimeout(r, 25));
+
+    assert.equal(hostTp.state, TRANSPORT_STATE.WAITING_PEER);
+    assert.equal(hostTp.roomCode, 'LINE01');
+    assert.equal(hostErrors.length, 0);
+    assert.equal(roomCore.getHeldRoom(), null);
+
+    // 4. 2回目のバックグラウンド切断中にゲストが先着しても、ホスト復帰でそのまま P2P 接続できる
+    const secondHostWs = createdWs[1];
+    pageVisible = false;
+    secondHostWs.simulateUnexpectedDrop();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(hostTp.state, TRANSPORT_STATE.RECONNECTING_ROOM);
+
+    guestTp.joinRoom('LINE01');
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(guestTp.state, TRANSPORT_STATE.CONNECTING_P2P);
+
+    pageVisible = true;
+    hostTp.handleVisibilityVisible();
+    await new Promise((r) => setTimeout(r, 60));
+
+    assert.equal(hostTp.state, TRANSPORT_STATE.CONNECTED);
+    assert.equal(guestTp.state, TRANSPORT_STATE.CONNECTED);
+    assert.equal(hostTp.isHostWaitingRoom(), false);
+    assert.equal(hostErrors.length, 0);
+    assert.ok(
+      hostStates.some((s) => s.state === TRANSPORT_STATE.RECONNECTING_ROOM && s.roomCode === 'LINE01')
+    );
+  } finally {
+    hostTp.close(false);
+    guestTp.close(false);
+  }
+});
+
+test('見た目上 OPEN の半開き（ゾンビ）WebSocket でも画面復帰時の生存確認で検知して同じ部屋コードへ再接続する', async () => {
+  const roomCore = new SignalingRoomCore();
+  const roomSockets = new Map();
+  const instances = [];
+
+  class ZombieCapableWebSocket {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 0;
+      this.listeners = new Map();
+      this.dropPings = false;
+      const parsed = new URL(url);
+      this.roomCode = parsed.searchParams.get('room');
+      this.role = parsed.searchParams.get('role');
+      this.hostToken = parsed.searchParams.get('hostToken') || '';
+      instances.push(this);
+
+      let attachment = null;
+      this.serverSocket = {
+        serializeAttachment: (m) => {
+          attachment = m;
+        },
+        deserializeAttachment: () => attachment,
+        send: (data) => {
+          queueMicrotask(() => {
+            if (this.readyState === 1) this._emit('message', { data });
+          });
+        },
+        close: (code, reason) => {
+          queueMicrotask(() => {
+            if (this.readyState !== 3) {
+              this.readyState = 3;
+              const list = roomSockets.get(this.roomCode) || [];
+              roomCore.handleClose(this.serverSocket, list);
+              roomSockets.set(
+                this.roomCode,
+                list.filter((s) => s !== this.serverSocket)
+              );
+              this._emit('close', { code, reason, wasClean: true });
+            }
+          });
+        },
+      };
+
+      queueMicrotask(() => {
+        this.readyState = 1;
+        this._emit('open', {});
+        const list = roomSockets.get(this.roomCode) || [];
+        list.push(this.serverSocket);
+        roomSockets.set(this.roomCode, list);
+        roomCore.handleJoin(this.serverSocket, list, {
+          roomCode: this.roomCode,
+          role: this.role,
+          hostToken: this.hostToken,
+        });
+      });
+    }
+    addEventListener(type, cb) {
+      if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+      this.listeners.get(type).add(cb);
+    }
+    send(raw) {
+      if (this.dropPings) return; // 半開き状態をシミュレート（pong が返らない）
+      const list = roomSockets.get(this.roomCode) || [];
+      roomCore.handleMessage(this.serverSocket, list, raw);
+    }
+    close() {
+      // ゾンビソケット側はサーバーへ FIN が届かない前提でローカルだけ閉じる
+      this.readyState = 3;
+    }
+    _emit(type, event) {
+      for (const cb of this.listeners.get(type) || []) cb(event);
+    }
+  }
+
+  class DummyPeerConnection {
+    close() {}
+  }
+
+  const hostStates = [];
+  const hostTp = new P2PTransport({
+    config: {
+      ...ONLINE_CONFIG,
+      signalingServerUrl: 'wss://mock-signaling.local',
+      signalingPingTimeoutMs: 40,
+      hostReconnectRetryDelayMs: 20,
+    },
+    WebSocketCtor: ZombieCapableWebSocket,
+    RTCPeerConnectionCtor: DummyPeerConnection,
+    isPageVisible: () => true,
+  });
+  hostTp.onStateChange((s) => hostStates.push(s));
+
+  try {
+    hostTp.createRoom('ZOMB99');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(hostTp.state, TRANSPORT_STATE.WAITING_PEER);
+    assert.equal(instances.length, 1);
+
+    // 生きている状態で visible になっても再接続は発生しない
+    hostTp.handleVisibilityVisible();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(instances.length, 1);
+    assert.equal(hostTp.state, TRANSPORT_STATE.WAITING_PEER);
+
+    // 半開き（ping 無応答）状態にして visible 復帰 -> タイムアウト後に自動再接続し部屋復旧
+    instances[0].dropPings = true;
+    hostTp.handleVisibilityVisible();
+    await new Promise((r) => setTimeout(r, 90));
+
+    assert.equal(instances.length, 2);
+    assert.ok(hostStates.includes(TRANSPORT_STATE.RECONNECTING_ROOM));
+    assert.equal(hostTp.state, TRANSPORT_STATE.WAITING_PEER);
+    assert.equal(hostTp.roomCode, 'ZOMB99');
+  } finally {
+    hostTp.close(false);
+  }
+});
+
+test('ホスト自動再接続がネットワーク障害・ルーム重複で失敗した場合は理由付きで reconnecting エラーを通知する', async () => {
+  class DummyPeerConnection {
+    close() {}
+  }
+
+  // 1. ネットワークエラーで最大リトライ回数到達 -> 失敗理由を通知
+  let failConnections = false;
+  let firstWs = null;
+  let connectCount = 0;
+
+  class FlakyWebSocket {
+    constructor() {
+      connectCount += 1;
+      this.readyState = 0;
+      this.listeners = new Map();
+      if (!firstWs) firstWs = this;
+
+      queueMicrotask(() => {
+        if (failConnections) {
+          this.readyState = 3;
+          this._emit('error', {});
+          this._emit('close', { code: 1006, reason: '', wasClean: false });
+          return;
+        }
+        this.readyState = 1;
+        this._emit('open', {});
+        this._emit('message', {
+          data: JSON.stringify({ type: 'room_created', roomCode: 'FAIL01', role: 'host' }),
+        });
+      });
+    }
+    addEventListener(type, cb) {
+      if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+      this.listeners.get(type).add(cb);
+    }
+    send() {}
+    close() {
+      this.readyState = 3;
+    }
+    drop() {
+      this.readyState = 3;
+      this._emit('close', { code: 1006, reason: '', wasClean: false });
+    }
+    _emit(type, event) {
+      for (const cb of this.listeners.get(type) || []) cb(event);
+    }
+  }
+
+  const errors = [];
+  const tp = new P2PTransport({
+    config: {
+      ...ONLINE_CONFIG,
+      signalingServerUrl: 'wss://mock-signaling.local',
+      hostReconnectMaxAttempts: 2,
+      hostReconnectRetryDelayMs: 25,
+    },
+    WebSocketCtor: FlakyWebSocket,
+    RTCPeerConnectionCtor: DummyPeerConnection,
+    isPageVisible: () => true,
+  });
+  tp.onError((e) => errors.push(e));
+
+  try {
+    tp.createRoom('FAIL01');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(tp.state, TRANSPORT_STATE.WAITING_PEER);
+
+    failConnections = true;
+    firstWs.drop();
+    await new Promise((r) => setTimeout(r, 120));
+
+    assert.equal(connectCount, 3, '初回1回 + 再接続2回試行すること');
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].reconnecting, true);
+    assert.ok(errors[0].message.length > 0);
+    assert.equal(tp.state, TRANSPORT_STATE.ERROR);
+  } finally {
+    tp.close(false);
+  }
+
+  // 2. 明示的な部屋クローズでは close_room が送信され、ランダムマッチ（peerJoinTimeoutMs > 0）は再接続対象外
+  const sentMessages = [];
+  class RecordingWebSocket {
+    constructor() {
+      this.readyState = 0;
+      this.listeners = new Map();
+      queueMicrotask(() => {
+        this.readyState = 1;
+        this._emit('open', {});
+        this._emit('message', {
+          data: JSON.stringify({ type: 'room_created', roomCode: 'CLOS99', role: 'host' }),
+        });
+      });
+    }
+    addEventListener(type, cb) {
+      if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+      this.listeners.get(type).add(cb);
+    }
+    send(raw) {
+      sentMessages.push(JSON.parse(raw));
+    }
+    close() {
+      this.readyState = 3;
+    }
+    _emit(type, event) {
+      for (const cb of this.listeners.get(type) || []) cb(event);
+    }
+  }
+
+  const tpClose = new P2PTransport({
+    config: { ...ONLINE_CONFIG, signalingServerUrl: 'wss://mock-signaling.local' },
+    WebSocketCtor: RecordingWebSocket,
+    RTCPeerConnectionCtor: DummyPeerConnection,
+  });
+  tpClose.createRoom('CLOS99');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(tpClose.isHostWaitingRoom(), true);
+  tpClose.close(true);
+  assert.equal(tpClose.isHostWaitingRoom(), false);
+  assert.ok(sentMessages.some((m) => m.type === 'close_room'));
+
+  const tpRandom = new P2PTransport({
+    config: { ...ONLINE_CONFIG, signalingServerUrl: 'wss://mock-signaling.local' },
+    WebSocketCtor: RecordingWebSocket,
+    RTCPeerConnectionCtor: DummyPeerConnection,
+  });
+  tpRandom.createRoom('RAND99', { peerJoinTimeoutMs: 5000 });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(tpRandom.isHostWaitingRoom(), false);
+  tpRandom.close(false);
 });
